@@ -19,6 +19,9 @@ async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 export async function getApiHealth() {
+    // Sem retryStrategy o cliente fica em "end" para sempre depois de uma falha (ex.: a API subiu antes
+    // do Redis no primeiro deploy) e o health respondia "worker: false" até reiniciar a API.
+    if (redis.status === 'end') void redis.connect().catch(() => undefined);
     const [database, worker] = await Promise.all([
         within(prisma.$queryRaw`SELECT 1`, 2000).then(() => true, () => false),
         within(redis.get(WORKER_HEARTBEAT_KEY), 2000)
