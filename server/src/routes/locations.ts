@@ -1,9 +1,36 @@
 import { Router, Response, NextFunction } from 'express';
+import { z } from 'zod';
 import prisma from '../lib/prisma.js';
+import { MUNICIPIO_COORDS } from '../data/municipiosCoords.js';
+import { authenticate, authorize } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
-import axios from 'axios';
+import { normalizeCityName } from '../services/selectedCity.js';
+import { lookupCep } from '../services/cepLookup.js';
+import { pointInPolygon, polygonBBox } from '../services/geo/pointInPolygon.js';
 
 const router = Router();
+
+const citiesWithinSchema = z.object({
+    polygon: z.array(z.tuple([z.number().min(-90).max(90), z.number().min(-180).max(180)])).min(3).max(300),
+});
+
+const cityCoordsSchema = z.object({
+    ibgeCodes: z.array(z.string().regex(/^\d{7}$/)).min(1).max(1000),
+});
+
+async function citiesWithCoordinates(ibgeCodes: string[]) {
+    if (ibgeCodes.length === 0) return [];
+
+    const cities = await prisma.city.findMany({
+        where: { ibgeCode: { in: ibgeCodes } },
+        include: { state: { select: { code: true } } },
+    });
+
+    return cities.map(({ ibgeCode, name, state }) => {
+        const [lat, lng] = MUNICIPIO_COORDS[ibgeCode];
+        return { ibgeCode, name, state: state.code, lat, lng };
+    });
+}
 
 // ==================== STATES ====================
 
@@ -30,6 +57,38 @@ router.get('/states', async (req, res: Response, next: NextFunction) => {
 });
 
 // ==================== CITIES ====================
+
+router.post('/cities/within', authenticate, authorize('ADMIN', 'HUB'), async (req, res: Response, next: NextFunction) => {
+    try {
+        const { polygon } = citiesWithinSchema.parse(req.body);
+        const { minLat, maxLat, minLng, maxLng } = polygonBBox(polygon);
+        const ibgeCodes: string[] = [];
+
+        for (const [ibgeCode, point] of Object.entries(MUNICIPIO_COORDS)) {
+            const [lat, lng] = point;
+            if (lat < minLat || lat > maxLat || lng < minLng || lng > maxLng) continue;
+            if (pointInPolygon(point, polygon)) ibgeCodes.push(ibgeCode);
+        }
+
+        const cities = await citiesWithCoordinates(ibgeCodes);
+        const data = cities
+            .sort((a, b) => a.state.localeCompare(b.state) || a.name.localeCompare(b.name, 'pt-BR'))
+            .slice(0, 3000);
+        res.json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.post('/cities/coords', authenticate, authorize('ADMIN', 'HUB'), async (req, res: Response, next: NextFunction) => {
+    try {
+        const { ibgeCodes } = cityCoordsSchema.parse(req.body);
+        const data = await citiesWithCoordinates(ibgeCodes.filter(ibgeCode => Object.hasOwn(MUNICIPIO_COORDS, ibgeCode)));
+        res.json({ success: true, data });
+    } catch (error) {
+        next(error);
+    }
+});
 
 // GET /api/locations/cities - List cities (optionally filtered by state)
 router.get('/cities', async (req, res: Response, next: NextFunction) => {
@@ -102,7 +161,7 @@ router.get('/cities/:id', async (req, res: Response, next: NextFunction) => {
 
 // ==================== CEP ====================
 
-// GET /api/locations/cep/:cep - Search address by CEP (using ViaCEP API)
+// GET /api/locations/cep/:cep - Search address by CEP (ViaCEP + BrasilAPI)
 router.get('/cep/:cep', async (req, res: Response, next: NextFunction) => {
     try {
         const cep = req.params.cep.replace(/\D/g, '');
@@ -124,7 +183,7 @@ router.get('/cep/:cep', async (req, res: Response, next: NextFunction) => {
             }
         });
 
-        if (cepRecord) {
+        if (cepRecord?.city && cepRecord.state && cepRecord.city.stateId === cepRecord.state.id) {
             return res.json({
                 success: true,
                 data: {
@@ -132,7 +191,8 @@ router.get('/cep/:cep', async (req, res: Response, next: NextFunction) => {
                     logradouro: cepRecord.logradouro,
                     bairro: cepRecord.bairro,
                     cidade: cepRecord.city?.name,
-                    uf: cepRecord.state?.code,
+                    uf: cepRecord.state.code,
+                    cityIbgeCode: cepRecord.city.ibgeCode,
                     state: cepRecord.state,
                     city: cepRecord.city,
                 },
@@ -140,86 +200,45 @@ router.get('/cep/:cep', async (req, res: Response, next: NextFunction) => {
             });
         }
 
-        // If not in database, consult ViaCEP API
-        try {
-            const viaCepResponse = await axios.get(`https://viacep.com.br/ws/${cep}/json/`, {
-                timeout: 5000,
-            });
-
-            if (viaCepResponse.data.erro) {
-                throw new AppError('CEP not found', 404);
-            }
-
-            const data = viaCepResponse.data;
-
-            // Try to find state and city in database
-            let stateRecord = null;
-            let cityRecord = null;
-
-            if (data.uf) {
-                stateRecord = await prisma.state.findUnique({
-                    where: { code: data.uf },
-                });
-            }
-
-            if (data.localidade && stateRecord) {
-                cityRecord = await prisma.city.findFirst({
-                    where: {
-                        name: data.localidade,
-                        stateId: stateRecord.id,
-                    }
-                });
-            }
-
-            // Save to database for future queries
-            try {
-                await prisma.cEP.create({
-                    data: {
-                        cep,
-                        logradouro: data.logradouro || null,
-                        bairro: data.bairro || null,
-                        cityId: cityRecord?.id || null,
-                        stateId: stateRecord?.id || null,
-                    }
-                });
-            } catch (err) {
-                // Ignore if already exists or other error
-                console.error('Error saving CEP to database:', err);
-            }
-
-            res.json({
-                success: true,
-                data: {
-                    cep: data.cep?.replace(/\D/g, ''),
-                    logradouro: data.logradouro,
-                    bairro: data.bairro,
-                    cidade: data.localidade,
-                    uf: data.uf,
-                    state: stateRecord,
-                    city: cityRecord,
-                },
-                source: 'viacep',
-            });
-        } catch (apiError: any) {
-            if (apiError.response?.status === 404 || apiError.message === 'CEP not found') {
-                throw new AppError('CEP not found', 404);
-            }
-            throw new AppError('Error consulting CEP service', 500);
+        // Fora do cache: ViaCEP com fallback BrasilAPI (cobre CEP geral de município).
+        // O IBGE oficial vem do provedor — nunca se busca cidade por nome.
+        const found = await lookupCep(cep);
+        const stateRecord = await prisma.state.findUnique({ where: { code: found.uf } });
+        const cityRecord = stateRecord ? await prisma.city.findUnique({ where: { ibgeCode: found.ibge } }) : null;
+        if (!stateRecord || !cityRecord || cityRecord.stateId !== stateRecord.id) {
+            throw new AppError('Município do CEP indisponível no cadastro IBGE. Tente novamente ou selecione a cidade na busca.', 422);
         }
+
+        try {
+            await prisma.cEP.upsert({
+                where: { cep },
+                update: { logradouro: found.logradouro || null, bairro: found.bairro || null, cityId: cityRecord.id, stateId: stateRecord.id },
+                create: { cep, logradouro: found.logradouro || null, bairro: found.bairro || null, cityId: cityRecord.id, stateId: stateRecord.id },
+            });
+        } catch (err) {
+            console.error('Error saving CEP to database:', err);
+        }
+
+        res.json({
+            success: true,
+            data: {
+                cep,
+                logradouro: found.logradouro,
+                bairro: found.bairro,
+                cidade: cityRecord.name,
+                cityIbgeCode: cityRecord.ibgeCode,
+                uf: found.uf,
+                state: stateRecord,
+                city: cityRecord,
+            },
+            source: found.source,
+        });
     } catch (error) {
         next(error);
     }
 });
 
 // ==================== SEARCH ====================
-
-// Normalize text: remove accents and convert to lowercase
-function normalizeText(text: string): string {
-    return text
-        .normalize('NFD')
-        .replace(/[\u0300-\u036f]/g, '')
-        .toLowerCase();
-}
 
 // GET /api/locations/search - Search cities by name
 router.get('/search', async (req, res: Response, next: NextFunction) => {
@@ -233,46 +252,21 @@ router.get('/search', async (req, res: Response, next: NextFunction) => {
             });
         }
 
-        // Normalize query for accent-insensitive search
-        const normalizedQuery = normalizeText(q as string);
-
-        // Build where clause - search with original query (Prisma will do case-insensitive)
-        let where: any = {
-            name: {
-                contains: q as string,
-                mode: 'insensitive' as const,
-            }
-        };
-
-        if (state) {
-            const stateRecord = await prisma.state.findUnique({
-                where: { code: state as string }
-            });
-            if (stateRecord) {
-                where.stateId = stateRecord.id;
-            }
-        }
-
-        // Fetch more results than needed to filter by normalized name
+        const query = String(q).trim();
+        const suffix = query.match(/^(.*?)[,\-]\s*([A-Za-z]{2})$/);
+        const searchName = normalizeCityName(suffix ? suffix[1] : query);
+        const searchState = String(state || suffix?.[2] || '').toUpperCase();
+        // Filtering before normalization excluded São Paulo for "sao paulo".
+        // The national catalog has ~5,600 rows; filter accents before limiting.
         const cities = await prisma.city.findMany({
-            where,
-            include: {
-                state: {
-                    select: {
-                        code: true,
-                        name: true,
-                    }
-                }
-            },
+            where: searchState ? { state: { code: searchState } } : {},
+            select: { id: true, name: true, ibgeCode: true, state: { select: { code: true, name: true } } },
             orderBy: { name: 'asc' },
-            take: 200, // Fetch more to filter (increased for better accent-insensitive matching)
         });
-
-        // Filter by normalized name (accent-insensitive)
-        const filtered = cities.filter(city => {
-            const normalizedName = normalizeText(city.name);
-            return normalizedName.includes(normalizedQuery);
-        }).slice(0, 10); // Return max 10 results
+        const rank = (name: string) => name === searchName ? 0 : name.startsWith(searchName) ? 1 : 2;
+        const filtered = cities.filter(city => normalizeCityName(city.name).includes(searchName))
+            .sort((a, b) => rank(normalizeCityName(a.name)) - rank(normalizeCityName(b.name)) || a.name.localeCompare(b.name, 'pt-BR'))
+            .slice(0, 10);
 
         res.json({
             success: true,

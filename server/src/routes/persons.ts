@@ -1,13 +1,18 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { newPasswordSchema } from '../lib/passwordPolicy.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
+import { isValidCpf, isValidCnpj } from '../services/documentValidation.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
 import { getParamId } from '../lib/routeUtils.js';
-import { findOrCreateConcluirCadastroColumn } from './pipeline.js';
+import { ensureBillingAccountForPayer, provisionClientAccount } from '../services/billing/ensureBillingAccountForPayer.js';
+import { validateSelectedCity, validateSelectedAddress } from '../services/selectedCity.js';
+import { ensurePublicCnpjPerson } from '../services/intake/publicCnpjParty.js';
+import { lookupCnpjSuggestion } from '../services/documentLookup.js';
 
 const router = Router();
 
@@ -20,16 +25,28 @@ function normalizeForSearch(s: string): string {
         .toLowerCase();
 }
 
+/** Papéis (relações) que a pessoa já tem — a busca olha a pessoa, não só um papel. */
+export function personRoles(person: { clients?: unknown[]; links?: unknown[]; drivers?: unknown[]; hubs?: unknown[] }): string[] {
+    const roles: string[] = [];
+    if (person.drivers?.length) roles.push('motorista');
+    if (person.links?.length) roles.push('transportador');
+    if (person.clients?.length) roles.push('cliente');
+    if (person.hubs?.length) roles.push('hub');
+    return roles;
+}
+
+const asDriverSchema = z.object({ linkId: z.string().min(1).optional() });
+
 const addClientSchema = z.object({
     email: z.string().email('Email inválido'),
-    password: z.string().min(6, 'Senha deve ter no mínimo 6 caracteres'),
+    password: newPasswordSchema,
     contactName: z.string().min(1, 'Nome do contato é obrigatório'),
     phone: z.string().min(1, 'Telefone é obrigatório'),
 });
 
 const addLinkSchema = z.object({
     email: z.string().email('Email inválido'),
-    password: z.string().min(6, 'Senha deve ter no mínimo 6 caracteres'),
+    password: newPasswordSchema,
     name: z.string().min(1, 'Nome é obrigatório'),
     phone: z.string().min(1, 'Telefone é obrigatório'),
     vehicleTypeId: z.string().uuid(),
@@ -40,7 +57,7 @@ const addLinkSchema = z.object({
 const addHubUserSchema = z.object({
     hubId: z.string().uuid('Hub é obrigatório'),
     email: z.string().email('Email inválido'),
-    password: z.string().min(6, 'Senha deve ter no mínimo 6 caracteres'),
+    password: newPasswordSchema,
     permissions: z.array(z.string()).optional().default([]),
 });
 
@@ -61,7 +78,22 @@ function validateDocument(documentType: 'CPF' | 'CNPJ', document: string): void 
     if (documentType === 'CNPJ' && digits.length !== 14) {
         throw new AppError('CNPJ deve ter 14 dígitos', 400);
     }
+    if (documentType === 'CPF' && !isValidCpf(digits)) throw new AppError('CPF inválido.', 400);
+    if (documentType === 'CNPJ' && !isValidCnpj(digits)) throw new AppError('CNPJ inválido.', 400);
 }
+
+const stateRegistrationSchema = z.string().optional().transform(v => {
+    const trimmed = v?.trim();
+    if (!trimmed) return undefined;
+    const upper = trimmed.toUpperCase();
+    if (upper === 'ISENTO') return 'ISENTO';
+    return trimmed.replace(/\D/g, '') || undefined;
+}).refine(val => {
+    if (val === undefined || val === 'ISENTO') return true;
+    return val.length >= 2 && val.length <= 14;
+}, {
+    message: "Inscrição Estadual deve ter entre 2 e 14 dígitos numéricos ou ser 'ISENTO'"
+});
 
 const createPersonSchema = z.object({
     documentType: z.enum(['CPF', 'CNPJ']),
@@ -75,14 +107,22 @@ const createPersonSchema = z.object({
     neighborhood: z.string().optional().transform(v => v?.trim() || undefined),
     city: z.string().optional().transform(v => v?.trim() || undefined),
     state: z.string().optional().transform(v => v?.trim()?.toUpperCase() || undefined),
+    cityIbgeCode: z.string().optional().transform(v => v?.trim() || undefined),
     country: z.string().optional().default('BRASIL'),
-    stateRegistration: z.string().optional().transform(v => v?.trim() || undefined),
+    stateRegistration: stateRegistrationSchema,
     municipalRegistration: z.string().optional().transform(v => v?.trim() || undefined),
 });
 
 const updatePersonSchema = createPersonSchema.partial().extend({
+    stateRegistration: z.preprocess(v => v === null || (typeof v === 'string' && !v.trim()) ? null : v, stateRegistrationSchema.nullable()).optional(),
+    complement: z.string().trim().optional(),
     documentType: z.enum(['CPF', 'CNPJ']).optional(),
     document: z.string().min(1).transform(normalizeDocument).optional(),
+    // RNTRC do transportador (ANTT). Vale para viagens ofertadas depois da mudança; viagens já
+    // ofertadas/emitidas mantêm o RNTRC congelado no retrato da composição.
+    rntrc: z.string().nullable().optional()
+        .transform(v => (v == null ? v : v.replace(/\D/g, '') || null))
+        .refine(v => v == null || /^\d{8,9}$/.test(v), 'RNTRC deve ter 8 ou 9 dígitos.'),
 });
 
 // POST /api/persons/sync - Backfill Person for Client/Link without personId (Admin only)
@@ -205,17 +245,67 @@ router.get('/search', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthR
             }
         }
 
+        const documentType = req.query.documentType as string | undefined;
+        const where: Prisma.PersonWhereInput = documentType === 'CPF' || documentType === 'CNPJ'
+            ? { AND: [{ OR: orConditions }, { documentType }] }
+            : { OR: orConditions };
+
         const persons = await prisma.person.findMany({
-            where: { OR: orConditions },
+            where,
             include: {
                 clients: { select: { id: true, companyName: true } },
                 links: { select: { id: true, name: true } },
+                drivers: {
+                    select: {
+                        id: true, active: true, name: true, phone: true, birthDate: true,
+                        cnhNumber: true, cnhCategory: true, cnhExpiry: true, cnhState: true,
+                    },
+                },
+                hubs: { select: { id: true, name: true } },
             },
             orderBy: { legalName: 'asc' },
             take: 15,
         });
 
-        res.json({ success: true, data: persons });
+        res.json({ success: true, data: persons.map((person) => ({ ...person, roles: personRoles(person) })) });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// GET /api/persons/lookup-document/:document - Consulta CPF/CNPJ antes de cadastrar (Admin, HUB).
+// Pessoa já cadastrada → devolve ela (sem consulta externa). CNPJ novo → Sintegra/Receita como sugestão.
+// Não cria nada.
+router.get('/lookup-document/:document', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const document = normalizeDocument(String(req.params.document ?? ''));
+        if (document.length !== 11 && document.length !== 14) {
+            throw new AppError('Informe um CPF (11 dígitos) ou CNPJ (14 dígitos).', 400);
+        }
+        const existing = await prisma.person.findUnique({
+            where: { document },
+            include: {
+                clients: { select: { id: true, companyName: true } },
+                links: { select: { id: true, name: true } },
+                drivers: {
+                    select: {
+                        id: true, active: true, name: true, phone: true, birthDate: true,
+                        cnhNumber: true, cnhCategory: true, cnhExpiry: true, cnhState: true,
+                    },
+                },
+                hubs: { select: { id: true, name: true } },
+            },
+        });
+        if (existing && req.query.fresh !== '1') {
+            return res.json({ success: true, data: { source: 'person', person: { ...existing, roles: personRoles(existing) }, suggestion: null } });
+        }
+        if (document.length === 14 && isValidCnpj(document)) {
+            const found = await lookupCnpjSuggestion(document, { fresh: req.query.fresh === '1' });
+            if (found) {
+                return res.json({ success: true, data: { source: found.source, person: null, suggestion: found.suggestion } });
+            }
+        }
+        res.json({ success: true, data: { source: 'none', person: null, suggestion: null } });
     } catch (error) {
         next(error);
     }
@@ -300,8 +390,19 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response, next: N
                     },
                 },
                 hubs: { select: { id: true, name: true, code: true } },
+                fiscalEmitters: { select: { id: true, active: true } },
+                contacts: { orderBy: { createdAt: 'asc' } },
                 users: req.user!.roles.includes('ADMIN')
-                    ? { select: { id: true, email: true, roles: true, active: true } }
+                    ? {
+                          select: {
+                              id: true,
+                              email: true,
+                              roles: true,
+                              active: true,
+                              hubId: true,
+                              hub: { select: { id: true, name: true, code: true } },
+                          },
+                      }
                     : false,
             },
         });
@@ -310,8 +411,8 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response, next: N
             throw new AppError('Pessoa não encontrada', 404);
         }
 
-        // Non-admin can only view their own person (via client or link)
-        if (!req.user!.roles.includes('ADMIN')) {
+        // Non-admin and non-hub can only view their own person (via client or link)
+        if (!req.user!.roles.includes('ADMIN') && !req.user!.roles.includes('HUB')) {
             const isOwn =
                 (req.user!.roles.includes('CLIENT') && person.clients.some(c => c.user?.id === req.user!.id)) ||
                 (req.user!.roles.includes('LINK') && person.links.some(l => l.user?.id === req.user!.id));
@@ -329,12 +430,63 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response, next: N
     }
 });
 
-// POST /api/persons - Create person (Admin only)
-router.post('/', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+const createPersonContactSchema = z.object({
+    name: z.string().min(1, 'Nome do contato é obrigatório').trim(),
+    phone: z.string().optional().transform(v => v?.trim() || undefined),
+    email: z.string().email('Email inválido').optional().or(z.literal('')).transform(v => v ? v.trim().toLowerCase() : undefined),
+    role: z.string().optional().transform(v => v?.trim() || undefined),
+    relation: z.string().optional().transform(v => v?.trim() || undefined),
+});
+
+// GET /api/persons/:id/contacts - Lista contatos da pessoa (Admin, Hub)
+router.get('/:id/contacts', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const id = getParamId(req.params);
+        const contacts = await prisma.personContact.findMany({
+            where: { personId: id },
+            orderBy: { createdAt: 'asc' },
+        });
+        res.json({ success: true, data: contacts });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// POST /api/persons/:id/contacts - Adiciona contato à pessoa (Admin, Hub)
+router.post('/:id/contacts', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const id = getParamId(req.params);
+        const body = createPersonContactSchema.parse(req.body);
+        const person = await prisma.person.findUnique({ where: { id }, select: { id: true } });
+        if (!person) throw new AppError('Pessoa não encontrada', 404);
+
+        const contact = await prisma.personContact.create({
+            data: {
+                personId: id,
+                name: body.name,
+                phone: body.phone,
+                email: body.email,
+                relation: body.role || body.relation || null,
+            },
+        });
+        res.status(201).json({ success: true, data: contact });
+    } catch (error) {
+        if (error instanceof z.ZodError) return next(new AppError(error.errors[0]?.message ?? 'Payload inválido', 400));
+        next(error);
+    }
+});
+
+// POST /api/persons - Create person (Admin ou Hub)
+router.post('/', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const body = createPersonSchema.parse(req.body);
         validateDocument(body.documentType, body.document);
 
+        if (body.city || body.state || body.cityIbgeCode) {
+            Object.assign(body, await validateSelectedCity(body));
+        }
+
+        if (body.cep && body.city && body.state && body.cityIbgeCode) Object.assign(body, await validateSelectedAddress({ ...body, cep: body.cep, city: body.city, state: body.state }));
         const existing = await prisma.person.findUnique({
             where: { document: body.document },
         });
@@ -355,6 +507,7 @@ router.post('/', authenticate, authorize('ADMIN'), async (req: AuthRequest, res:
                 neighborhood: body.neighborhood,
                 city: body.city,
                 state: body.state,
+                cityIbgeCode: body.cityIbgeCode,
                 country: body.country ?? 'BRASIL',
                 stateRegistration: body.stateRegistration,
                 municipalRegistration: body.municipalRegistration,
@@ -373,8 +526,28 @@ router.post('/', authenticate, authorize('ADMIN'), async (req: AuthRequest, res:
     }
 });
 
-// PATCH /api/persons/:id - Update person (Admin only)
-router.patch('/:id', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+// POST /api/persons/from-public-cnpj - Pessoa pelo cadastro público do CNPJ (balcão do hub)
+// Já cadastrada → devolve a existente; senão cria com razão social, endereço e cidade IBGE da Receita.
+router.post('/from-public-cnpj', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { cnpj } = z.object({ cnpj: z.string().min(1) }).parse(req.body);
+        const document = normalizeDocument(cnpj);
+        validateDocument('CNPJ', document);
+        const person = await ensurePublicCnpjPerson(document);
+        if (!person) {
+            throw new AppError('Não encontramos este CNPJ nos dados públicos agora. Cadastre manualmente.', 404);
+        }
+        res.json({ success: true, data: person });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return next(new AppError(error.errors[0].message, 400));
+        }
+        next(error);
+    }
+});
+
+// PATCH /api/persons/:id - Update person (Admin ou Hub, mesmo padrão de criação)
+router.patch('/:id', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const id = getParamId(req.params);
         const body = updatePersonSchema.parse(req.body);
@@ -390,6 +563,19 @@ router.patch('/:id', authenticate, authorize('ADMIN'), async (req: AuthRequest, 
         const documentType = body.documentType ?? person.documentType;
         validateDocument(documentType, document);
 
+        if (body.city !== undefined || body.state !== undefined || body.cityIbgeCode !== undefined) {
+            Object.assign(body, await validateSelectedCity({
+                city: body.city ?? person.city,
+                state: body.state ?? person.state,
+                cityIbgeCode: body.cityIbgeCode,
+            }));
+        }
+
+        if (body.cep !== undefined || body.cityIbgeCode !== undefined) {
+            const merged = { ...person, ...body };
+            if (merged.cep && merged.city && merged.state && merged.cityIbgeCode) await validateSelectedAddress({ cep: merged.cep, city: merged.city, state: merged.state, cityIbgeCode: merged.cityIbgeCode });
+        }
+
         if (body.document !== undefined || body.documentType !== undefined) {
             const existing = await prisma.person.findFirst({
                 where: {
@@ -401,7 +587,17 @@ router.patch('/:id', authenticate, authorize('ADMIN'), async (req: AuthRequest, 
                 throw new AppError('Já existe outra pessoa com este documento', 400);
             }
         }
+        const nextStateRegistration = body.stateRegistration !== undefined ? body.stateRegistration : person.stateRegistration;
 
+        const isEmitter = (await prisma.fiscalEmitter.findFirst({
+            where: { personId: id },
+        })) || (await prisma.hub.findFirst({
+            where: { personId: id },
+        }));
+
+        if (isEmitter && !nextStateRegistration) {
+            throw new AppError('Esta pessoa é um emissor fiscal e deve possuir uma Inscrição Estadual válida ou ser marcada como ISENTO', 400);
+        }
         const updated = await prisma.person.update({
             where: { id },
             data: {
@@ -416,9 +612,11 @@ router.patch('/:id', authenticate, authorize('ADMIN'), async (req: AuthRequest, 
                 ...(body.neighborhood !== undefined && { neighborhood: body.neighborhood }),
                 ...(body.city !== undefined && { city: body.city }),
                 ...(body.state !== undefined && { state: body.state }),
+                ...(body.cityIbgeCode !== undefined && { cityIbgeCode: body.cityIbgeCode }),
                 ...(body.country !== undefined && { country: body.country }),
                 ...(body.stateRegistration !== undefined && { stateRegistration: body.stateRegistration }),
                 ...(body.municipalRegistration !== undefined && { municipalRegistration: body.municipalRegistration }),
+                ...(body.rntrc !== undefined && { rntrc: body.rntrc }),
             },
         });
 
@@ -466,67 +664,18 @@ router.post('/:id/add-client', authenticate, authorize('ADMIN'), async (req: Aut
 
         const hashedPassword = await bcrypt.hash(body.password, 10);
 
-        const result = await prisma.$transaction(async (tx) => {
-            const account = await tx.account.create({
-                data: {
-                    name: person.legalName,
-                    accountType: 'COMPANY',
-                    companies: {
-                        create: {
-                            cnpj: person.document,
-                            legalName: person.legalName,
-                            tradeName: person.tradeName ?? undefined,
-                            address: person.address ?? undefined,
-                            city: person.city ?? undefined,
-                            state: person.state ?? undefined,
-                            isPrimary: true,
-                        }
-                    },
-                    contacts: {
-                        create: {
-                            name: body.contactName,
-                            phone: body.phone,
-                            isPrimary: true,
-                        }
-                    }
-                },
-                include: {
-                    companies: { where: { isPrimary: true }, take: 1 },
-                }
-            });
-
-            const user = await tx.user.create({
-                data: {
-                    email: body.email,
-                    password: hashedPassword,
-                    roles: ['CLIENT'],
-                    accountId: account.id,
-                    personId: id,
-                }
-            });
-
-            const client = await tx.client.create({
-                data: {
-                    userId: user.id,
-                    personId: id,
-                    accountId: account.id,
-                    accountCompanyId: account.companies[0].id,
-                    companyName: person.legalName,
-                    tradeName: person.tradeName ?? undefined,
-                    document: person.document,
-                    contactName: body.contactName,
-                    phone: body.phone,
-                }
-            });
-
-            return { user, client, account };
-        });
+        const result = await prisma.$transaction((tx) =>
+            provisionClientAccount(tx, person, null, {
+                user: { email: body.email, passwordHash: hashedPassword, active: true },
+                contact: { name: body.contactName, phone: body.phone },
+            }),
+        );
 
         res.status(201).json({
             success: true,
             data: {
                 id: result.client.id,
-                userId: result.user.id,
+                userId: result.userId,
                 companyName: result.client.companyName,
                 document: result.client.document,
             }
@@ -561,95 +710,13 @@ router.post('/:id/add-client-pending', authenticate, authorize('ADMIN', 'HUB'), 
             throw new AppError('Esta pessoa já possui vínculo como Cliente', 400);
         }
 
-        const placeholderEmail = `pendente-${id}@comercial.tsmex.local`;
-        const existingUser = await prisma.user.findUnique({
-            where: { email: placeholderEmail },
-        });
-        if (existingUser) {
-            throw new AppError('Email placeholder já existe - operação em andamento', 400);
-        }
-
-        const randomPassword = crypto.randomBytes(16).toString('hex');
-        const hashedPassword = await bcrypt.hash(randomPassword, 10);
-        const sessionId = `entrada-pending-${id}-${Date.now()}`;
-
-        const concluirCadastroColumn = await findOrCreateConcluirCadastroColumn();
-
-        const result = await prisma.$transaction(async (tx) => {
-            const account = await tx.account.create({
-                data: {
-                    name: person.legalName,
-                    accountType: 'COMPANY',
-                    companies: {
-                        create: {
-                            cnpj: person.document,
-                            legalName: person.legalName,
-                            tradeName: person.tradeName ?? undefined,
-                            address: person.address ?? undefined,
-                            city: person.city ?? undefined,
-                            state: person.state ?? undefined,
-                            isPrimary: true,
-                        }
-                    },
-                    contacts: {
-                        create: {
-                            name: 'A concluir pelo Comercial',
-                            phone: '00000000000',
-                            isPrimary: true,
-                        }
-                    }
-                },
-                include: {
-                    companies: { where: { isPrimary: true }, take: 1 },
-                }
-            });
-
-            const user = await tx.user.create({
-                data: {
-                    email: placeholderEmail,
-                    password: hashedPassword,
-                    roles: ['CLIENT'],
-                    accountId: account.id,
-                    personId: id,
-                }
-            });
-
-            const client = await tx.client.create({
-                data: {
-                    userId: user.id,
-                    personId: id,
-                    accountId: account.id,
-                    accountCompanyId: account.companies[0].id,
-                    companyName: person.legalName,
-                    tradeName: person.tradeName ?? undefined,
-                    document: person.document,
-                    contactName: 'A concluir pelo Comercial',
-                    phone: '00000000000',
-                }
-            });
-
-            const opportunity = await tx.opportunity.create({
-                data: {
-                    accountId: account.id,
-                    sessionId,
-                    source: 'ENTRADA',
-                    stage: 'FOLLOW_UP',
-                    completeness: 'INCOMPLETE',
-                    type: 'QUOTE_ONLY',
-                    cpfCnpjSender: person.document,
-                    cpfCnpjReceiver: person.document,
-                    pipelineColumnId: concluirCadastroColumn.id,
-                }
-            });
-
-            return { user, client, account, opportunity };
-        });
+        const result = await prisma.$transaction((tx) => ensureBillingAccountForPayer(id, tx));
 
         res.status(201).json({
             success: true,
             data: {
                 clientId: result.client.id,
-                opportunityId: result.opportunity.id,
+                opportunityId: result.opportunityId,
                 companyName: result.client.companyName,
                 document: result.client.document,
             }
@@ -733,6 +800,66 @@ router.post('/:id/add-link', authenticate, authorize('ADMIN'), async (req: AuthR
 });
 
 // POST /api/persons/:id/add-hub - Add Person as Hub operator (create User HUB)
+// POST /api/persons/:id/as-driver - Usa a pessoa como motorista (cria o papel a partir dela)
+router.post('/:id/as-driver', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const id = getParamId(req.params);
+        const body = asDriverSchema.parse(req.body ?? {});
+
+        const person = await prisma.person.findUnique({
+            where: { id },
+            include: {
+                drivers: true,
+                contacts: { select: { phone: true } },
+            },
+        });
+        if (!person) throw new AppError('Pessoa não encontrada', 404);
+
+        if (body.linkId) {
+            const link = await prisma.link.findUnique({ where: { id: body.linkId }, select: { id: true } });
+            if (!link) throw new AppError('Transportador não encontrado', 404);
+        }
+
+        let driver = person.drivers[0] ?? null;
+        let created = false;
+        if (driver) {
+            if (!driver.active && !driver.blockedReason) {
+                driver = await prisma.driver.update({ where: { id: driver.id }, data: { active: true } });
+            }
+        } else {
+            const cpf = normalizeDocument(person.document);
+            if (person.documentType !== 'CPF' || cpf.length !== 11) {
+                throw new AppError('Só pessoa física (CPF) pode ser motorista', 400);
+            }
+            const phone = person.contacts.map((c) => c.phone).find((v): v is string => Boolean(v)) ?? '';
+            driver = await prisma.driver.create({
+                data: { name: person.legalName, document: cpf, phone, personId: person.id, active: true },
+            });
+            created = true;
+        }
+
+        if (body.linkId) {
+            await prisma.driverCarrier.upsert({
+                where: { driverId_linkId: { driverId: driver.id, linkId: body.linkId } },
+                create: { driverId: driver.id, linkId: body.linkId },
+                update: { active: true },
+            });
+        }
+
+        const missingForCiot: string[] = [];
+        if (!driver.cnhNumber) missingForCiot.push('número da CNH');
+        if (!driver.cnhCategory) missingForCiot.push('categoria da CNH');
+        if (!driver.cnhExpiry) missingForCiot.push('validade da CNH');
+        if (!driver.birthDate) missingForCiot.push('data de nascimento');
+        if (!driver.phone) missingForCiot.push('telefone');
+
+        res.status(created ? 201 : 200).json({ success: true, data: { driver, created, missingForCiot } });
+    } catch (error) {
+        if (error instanceof z.ZodError) return next(new AppError(error.errors[0].message, 400));
+        next(error);
+    }
+});
+
 router.post('/:id/add-hub', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const id = getParamId(req.params);

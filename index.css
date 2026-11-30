@@ -1,0 +1,311 @@
+@import "tailwindcss";
+
+/*
+ * Dark mode: class-based (.dark on <html>), synced with themeStore.
+ * CRITICAL: must be before @theme so Tailwind v4 uses class strategy
+ * for ALL dark: utilities instead of prefers-color-scheme media query.
+ */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Transmesquita / TSM EX — tokens de marca (claro + escuro legíveis)
+ * Azul corporativo #2E3192 · vermelho TRAN · amarelo faixa #FFD400
+ * accent-* = azul marca (retrocompat com componentes existentes)
+ */
+
+@theme {
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Syne", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* Neutros levemente azulados (coerência com marca) */
+  --color-tower-50: #f5f6fb;
+  --color-tower-100: #e8eaf4;
+  --color-tower-200: #d0d5e8;
+  --color-tower-300: #a8b0d0;
+  --color-tower-400: #7a84a8;
+  --color-tower-500: #5c6488;
+  --color-tower-600: #454c6e;
+  --color-tower-700: #363c58;
+  --color-tower-800: #252a42;
+  --color-tower-850: #1e2239; /* NEW: between 800 and 900, used as dark input bg */
+  --color-tower-900: #1a1d32;
+  --color-tower-950: #0e1024;
+
+  /* Azul marca (primário UI) */
+  --color-brand-50: #eef0fb;
+  --color-brand-100: #e0e3f5;
+  --color-brand-200: #c5c9ec;
+  --color-brand-300: #9ea6dc;
+  --color-brand-400: #6f78c4;
+  --color-brand-500: #2e3192;
+  --color-brand-600: #252876;
+  --color-brand-700: #1e215f;
+  --color-brand-800: #1a1c4d;
+  --color-brand-900: #16183f;
+  --color-brand-950: #0c0e26;
+
+  /* Vermelho TRAN (perigo / ênfase) */
+  --color-brand-red-400: #f04a52;
+  --color-brand-red-500: #d81e25;
+  --color-brand-red-600: #b0181e;
+  --color-brand-red-700: #8f1318;
+
+  /* Amarelo faixa (aviso / em progresso — sempre texto escuro no chip) */
+  --color-brand-yellow-400: #ffd400;
+  --color-brand-yellow-500: #e6bf00;
+
+  /* accent = azul marca (substitui verde esmeralda) */
+  --color-accent-400: #6f78c4;
+  --color-accent-500: #2e3192;
+  --color-accent-600: #252876;
+
+  --color-amber-ctrl: #f59e0b;
+  --color-danger-ctrl: #d81e25;
+
+  /* Cores semânticas adaptativas baseadas em variáveis */
+  --color-app-bg: var(--app-page-bg);
+  --color-app-surface: var(--app-surface);
+  --color-app-surface-muted: var(--app-surface-muted);
+  --color-app-surface-elevated: var(--app-surface-elevated);
+  --color-app-nav-bg: var(--app-nav-bg);
+  --color-app-nav-border: var(--app-nav-border);
+  --color-app-border: var(--app-border);
+  --color-app-border-strong: var(--app-border-strong);
+  --color-app-accent: var(--app-accent);
+  --color-app-accent-hover: var(--app-accent-hover);
+  --color-app-text-muted: var(--app-text-muted);
+  --color-app-fg-muted: var(--app-fg-muted);
+  --color-app-fg-subtle: var(--app-fg-subtle);
+  /* Input semantic tokens */
+  --color-app-input-bg: var(--app-input-bg);
+  --color-app-input-fg: var(--app-input-fg);
+  --color-app-input-border: var(--app-input-border);
+  --color-app-input-placeholder: var(--app-input-placeholder);
+}
+
+
+:root {
+  /* Light mode: clean white, clear readability */
+  --app-page-bg: #f2f5fb;
+  --app-surface: #ffffff;
+  --app-surface-muted: #f0f3f9;
+  --app-border-strong: var(--color-tower-300);
+  --app-nav-bg: #ffffff;
+  --app-nav-border: var(--color-tower-200);
+  --app-accent: var(--color-brand-500);
+  --app-accent-hover: var(--color-brand-600);
+  --app-surface-elevated: #ffffff;
+  --app-text-muted: var(--color-tower-500);
+  --app-fg-muted: var(--color-tower-600);
+  --app-fg-subtle: var(--color-tower-700);
+  --app-border: var(--color-tower-200);
+  /* Light mode inputs */
+  --app-input-bg: #ffffff;
+  --app-input-fg: #1a1d32;
+  --app-input-border: #c8cedf;
+  --app-input-placeholder: #7a84a8;
+}
+
+html.dark, .dark, :root.dark {
+  /* Dark mode: deep navy, high contrast readability */
+  --app-page-bg: #080c1a;
+  --app-surface: #0f1328;
+  --app-surface-muted: #161933;
+  --app-border-strong: #38406a;
+  --app-nav-bg: #080c1a;
+  --app-nav-border: #1a1f42;
+  --app-accent: #6366f1;
+  --app-accent-hover: #4f46e5;
+  --app-surface-elevated: #1a1e3a;
+  --app-text-muted: #94a3b8;
+  --app-fg-muted: #c8d2e8;
+  --app-fg-subtle: #dce4f2;
+  --app-border: #1e2445;
+  /* Dark mode inputs — slightly elevated over surface */
+  --app-input-bg: #1e2445;
+  --app-input-fg: #dce4f2;
+  --app-input-border: #323870;
+  --app-input-placeholder: #5c6490;
+}
+
+@layer base {
+  html, body {
+    @apply font-sans antialiased;
+    background-color: var(--app-page-bg);
+    color: var(--color-tower-900);
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+  html.dark, body.dark, .dark {
+    color: var(--color-tower-100);
+    background-color: var(--app-page-bg);
+  }
+
+  /*
+   * Global input/textarea/select base styles.
+   * These apply when no explicit Tailwind utility overrides them.
+   * They use CSS variables so they automatically adapt to light/dark.
+   * NOTE: @layer base has lower specificity than @layer utilities,
+   * so any dark:bg-* that resolves to a valid color will override these.
+   * They serve as the correct fallback for dark mode when dark: utilities fail.
+   */
+  input:not([type='radio']):not([type='checkbox']):not([type='range']):not([type='file']):not([type='submit']):not([type='button']):not([type='reset']):not([type='hidden']),
+  textarea,
+  select {
+    background-color: var(--app-input-bg);
+    color: var(--app-input-fg);
+    border-color: var(--app-input-border);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--app-input-placeholder);
+    opacity: 1;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-ids {
+  font-family: var(--font-mono);
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+
+/* Casca admin — brilho azul suave (sem verde) */
+.admin-shell-bg {
+  background-color: var(--app-page-bg);
+  background-image:
+    radial-gradient(ellipse 120% 85% at 50% -25%, rgb(46 49 146 / 0.09), transparent 55%),
+    radial-gradient(ellipse 90% 55% at 100% 40%, rgb(46 49 146 / 0.05), transparent 48%);
+}
+
+.dark .admin-shell-bg {
+  background-color: var(--color-brand-950);
+  background-image:
+    radial-gradient(ellipse 100% 65% at 50% 0%, rgb(46 49 146 / 0.22), transparent 52%),
+    radial-gradient(ellipse 55% 45% at 0% 100%, rgb(111 120 196 / 0.12), transparent 42%);
+}
+
+/* Ruído só atrás do conteúdo — sem mix-blend (evita “lavar” texto e sidebar) */
+.admin-grain {
+  position: relative;
+  isolation: isolate;
+}
+
+.admin-grain::before {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  opacity: 0.14;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.dark .admin-grain::before {
+  opacity: 0.07;
+}
+
+@keyframes admin-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.admin-panel-animate {
+  animation: admin-fade-in 0.35s ease-out both;
+}
+
+.admin-focus:focus-visible {
+  outline: 2px solid var(--color-brand-500);
+  outline-offset: 2px;
+}
+
+.dark .admin-focus:focus-visible {
+  outline-color: var(--color-brand-300);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes mobile-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.mobile-enter {
+  animation: mobile-enter 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes fab-up {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.fab-up {
+  animation: fab-up 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tone-warning {
+  @apply border border-amber-500/35 bg-amber-500/12 font-medium text-amber-950 dark:border-brand-yellow-500/25 dark:bg-brand-yellow-500/15 dark:font-normal dark:text-brand-yellow-400;
+}
+
+.tone-info {
+  @apply border border-brand-500/30 bg-brand-500/12 font-medium text-brand-800 dark:border-brand-500/25 dark:bg-brand-500/15 dark:font-normal dark:text-brand-300;
+}
+
+.tone-success {
+  @apply border border-emerald-500/30 bg-emerald-500/12 font-medium text-emerald-900 dark:border-emerald-500/25 dark:bg-emerald-500/15 dark:font-normal dark:text-emerald-300;
+}
+
+.tone-danger {
+  @apply border border-brand-red-500/30 bg-brand-red-500/12 font-medium text-brand-red-700 dark:border-brand-red-500/25 dark:bg-brand-red-500/15 dark:font-normal dark:text-brand-red-400;
+}
+
+.tone-neutral {
+  @apply border border-tower-400/30 bg-tower-500/10 font-medium text-tower-800 dark:border-tower-500/25 dark:bg-tower-500/15 dark:font-normal dark:text-tower-300;
+}
+
+/* Superfície de card reutilizável (light: sombra leve; dark: borda) */
+.card-surface {
+  @apply rounded-xl border border-tower-200 bg-white shadow-[0_1px_2px_rgb(15_23_42/0.06)];
+}
+
+.dark .card-surface {
+  @apply border-tower-700 bg-tower-900 shadow-none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-enter,
+  .fab-up,
+  .admin-panel-animate {
+    animation: none !important;
+  }
+}
+
+/* Fase 2 (PR separado): substituir classes emerald/green em formulários, CRM e settings por tokens brand-* ou utilitários semânticos. */

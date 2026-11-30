@@ -1,3 +1,12 @@
+# Environment secrets - NEVER commit these
+.env
+.env.*
+!.env.example
+server/.env
+server/.env.*
+!server/.env.example
+.env.vps.local
+
 # Logs
 logs
 *.log
@@ -11,6 +20,8 @@ node_modules
 dist
 dist-ssr
 *.local
+__pycache__/
+*.py[cod]
 
 # Editor directories and files
 .vscode/*
@@ -22,3 +33,11 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Git worktrees (superpowers)
+.worktrees/
+
+# Extrator do sistema legado: configuração com os endereços reais, sessão e dados baixados (dado pessoal)
+tools/legacy-extract/legado.config.json
+research/
+.claude/worktrees/

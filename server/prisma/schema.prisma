@@ -15,11 +15,14 @@ datasource db {
 // ========================================
 
 model User {
-  id       String   @id @default(uuid())
-  email    String   @unique
+  id       String     @id @default(uuid())
+  email    String     @unique
   password String
   roles    UserRole[] @default([]) // Múltiplos papéis por email (Link, Hub, Admin, Cliente)
-  active   Boolean  @default(true)
+  active   Boolean    @default(true)
+  // Versão da sessão: vai no JWT; incrementar invalida todos os tokens já emitidos
+  // (troca/reset de senha, "sair de todos os dispositivos", desativação).
+  tokenVersion Int @default(0)
 
   // Account relationship (for CLIENT users)
   accountId String?
@@ -27,22 +30,78 @@ model User {
 
   // Person (CPF/CNPJ - identificador único; usado para usuários de contas e HUB)
   personId String?
-  person   Person?  @relation(fields: [personId], references: [id], onDelete: SetNull)
+  person   Person? @relation(fields: [personId], references: [id], onDelete: SetNull)
 
   // Hub (quando role = HUB; usuário opera este depósito)
   hubId String?
-  hub   Hub?   @relation(fields: [hubId], references: [id], onDelete: SetNull)
+  hub   Hub?    @relation(fields: [hubId], references: [id], onDelete: SetNull)
 
-  client        Client?
-  link          Link?
-  admin         Admin?
-  hubOnboarding HubOnboarding?
+  client              Client?
+  link                Link?
+  admin               Admin?
+  hubOnboarding       HubOnboarding?
+  uploadedAttachments Attachment[]
 
   // Permissões por pessoa (Admin define para cada usuário HUB)
   permissions String[] @default([])
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+enum AttachmentType {
+  IMAGE
+  DOCUMENT
+  OTHER
+}
+
+model Attachment {
+  id               String         @id @default(uuid())
+  type             AttachmentType @default(OTHER)
+  fileName         String
+  mimeType         String
+  size             Int
+  storageKey       String         @unique
+  bucket           String
+  url              String?
+  checksum         String?
+  metadata         Json?
+  uploadedByUserId String?
+  uploadedByUser   User?          @relation(fields: [uploadedByUserId], references: [id], onDelete: SetNull)
+
+  orderLinks  OrderAttachment[]
+  demandLinks DemandAttachment[]
+
+  createdAt DateTime @default(now())
+
+  @@index([uploadedByUserId])
+  @@index([createdAt])
+}
+
+model OrderAttachment {
+  id           String     @id @default(uuid())
+  orderId      String
+  order        Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  attachmentId String
+  attachment   Attachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  category     String?
+  createdAt    DateTime   @default(now())
+
+  @@unique([orderId, attachmentId])
+  @@index([orderId, createdAt])
+}
+
+model DemandAttachment {
+  id           String     @id @default(uuid())
+  demandId     String
+  demand       Demand     @relation(fields: [demandId], references: [id], onDelete: Cascade)
+  attachmentId String
+  attachment   Attachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  category     String?
+  createdAt    DateTime   @default(now())
+
+  @@unique([demandId, attachmentId])
+  @@index([demandId, createdAt])
 }
 
 enum UserRole {
@@ -81,34 +140,93 @@ model Person {
   tradeName    String? // fantasia (opcional)
 
   // Endereço
-  cep         String?
-  address     String?
-  number      String?
-  complement  String?
+  cep          String?
+  address      String?
+  number       String?
+  complement   String?
   neighborhood String?
-  city        String?
-  state       String?
-  country     String? @default("BRASIL")
+  city         String?
+  state        String?
+  cityIbgeCode String?
+  country      String? @default("BRASIL")
 
   // PJ
-  stateRegistration    String?
+  stateRegistration     String?
   municipalRegistration String?
 
+  // Transportador: RNTRC é registro da pessoa (CPF/CNPJ) na ANTT, não do veículo.
+  rntrc String? // só dígitos, 8–9
+
   // Relações (papéis)
-  clients Client[]
-  links   Link[]
-  users   User[]
-  hubs    Hub[]
+  clients        Client[]
+  links          Link[]
+  users          User[]
+  hubs           Hub[]
+  fiscalEmitters FiscalEmitter[]
+  drivers        Driver[]
+  vehicleUnits   VehicleUnit[] @relation("VehicleUnitOwner")
+  rntrcVehicleUnits VehicleUnit[] @relation("VehicleUnitRntrcHolder")
+  individualProfile PersonIndividualProfile?
+  contacts          PersonContact[]
+  paymentAccounts   PersonPaymentAccount[]
 
   // Orders (partes)
-  ordersAsRemetente    Order[] @relation("OrderRemetente")
-  ordersAsDestinatario Order[] @relation("OrderDestinatario")
+  ordersAsRemetente     Order[] @relation("OrderRemetente")
+  ordersAsDestinatario  Order[] @relation("OrderDestinatario")
   ordersAsConsignatario Order[] @relation("OrderConsignatario")
-  ordersAsExpedidor    Order[] @relation("OrderExpedidor")
+  ordersAsExpedidor     Order[] @relation("OrderExpedidor")
   ordersAsRedespachante Order[] @relation("OrderRedespachante")
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+model PersonIndividualProfile {
+  id              String   @id @default(uuid())
+  personId        String   @unique
+  person          Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  birthCity       String?
+  birthState      String?
+  identityNumber  String?
+  maritalStatus   String?
+  pis             String?
+  photoStorageKey String?
+  notes           String?  @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model PersonContact {
+  id        String   @id @default(uuid())
+  personId  String
+  person    Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  name      String
+  phone     String?
+  email     String?
+  relation  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([personId])
+}
+
+model PersonPaymentAccount {
+  id             String   @id @default(uuid())
+  personId       String
+  person         Person   @relation(fields: [personId], references: [id], onDelete: Cascade)
+  bankCode       String?
+  accountType    String?
+  agency         String?
+  account        String?
+  pixKeyType     String?
+  holderName     String?
+  holderDocument String?
+  pixKey         String?
+  isPrimary      Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([personId])
 }
 
 // ========================================
@@ -164,7 +282,8 @@ model VehicleType {
   maxVolume Float // m³
   maxValue  Float // R$ max cargo value (insurance)
 
-  // Dimensions (optional)
+  // Dimensions (optional): dimensões INTERNAS do espaço de carga, em metros.
+  // Base do encaixe 3D (simulação de carga por tipo de veículo).
   length Float? // meters
   width  Float? // meters
   height Float? // meters
@@ -195,11 +314,12 @@ model Hub {
   person   Person? @relation(fields: [personId], references: [id], onDelete: SetNull)
 
   // Location
-  city    String
-  state   String
-  address String?
-  lat     Float?
-  lng     Float?
+  city         String
+  state        String
+  cityIbgeCode String?
+  address      String?
+  lat          Float?
+  lng          Float?
 
   // Coverage
   coverageCities String[] // Cities served
@@ -215,16 +335,32 @@ model Hub {
   email       String?
 
   // Fiscal / emissao CT-e e Minuta
-  rntrc             String?  // RNTRC (registro ANTT) - obrigatorio para CT-e
-  lastCteNumber     Int      @default(0) // Ultimo numero CT-e emitido
-  lastMinutaNumber  Int      @default(0) // Ultimo numero Minuta emitido
-  simplesNacional   Boolean? // Regime fiscal (impacta ICMS)
+  rntrc            String? // RNTRC (registro ANTT) - obrigatorio para CT-e
+  lastCteNumber    Int      @default(0) // Ultimo numero CT-e emitido
+  lastDceNumber    Int      @default(0) // Ultimo numero DC-e emitido
+  lastMinutaNumber Int      @default(0) // Ultimo numero Minuta emitido
+  simplesNacional  Boolean? // Regime fiscal (impacta ICMS)
+
+  roles HubRole[]
 
   // Relationships
-  manifests   Manifest[]
-  ordersAtHub Order[] // Orders com status AT_HUB neste hub (currentHubId)
-  users       User[]  // Usuários que operam este hub (role HUB)
-  freightCalculations OrderFreightCalculation[]
+  manifests            Manifest[]
+  manifestsDestination Manifest[]                @relation("ManifestDestHub")
+  manifestStopsAsDest  ManifestStop[]            @relation("ManifestStopDestHub")
+  ordersAtHub          Order[] // Orders com status AT_HUB neste hub (currentHubId)
+  expectedDemands      Demand[]                  @relation("DemandExpectedHub")
+  users                User[] // Usuários que operam este hub (role HUB)
+  freightCalculations  OrderFreightCalculation[]
+  fiscalEmitters       FiscalEmitter[]
+  commissionAgreements HubCommissionAgreement[]
+  coverage             HubCoverage[]
+  routes               HubRoute[]
+
+  // Topologia hub-and-spoke: "esta unidade é abastecida por" o hub tronco indicado.
+  // O próximo salto de qualquer hub até este sobe/desce essa cadeia (ver consolidationQueue.ts).
+  gatewayHubId String?
+  gatewayHub   Hub?    @relation("HubGateway", fields: [gatewayHubId], references: [id], onDelete: SetNull)
+  gatewayFor   Hub[]   @relation("HubGateway")
 
   // Management
   canOrchestrate Boolean @default(false) // Can act as orchestrator
@@ -232,6 +368,72 @@ model Hub {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@index([gatewayHubId])
+}
+
+// Cobertura rica do hub — a "tabela de roteamento" da teia: quais cidades este hub
+// atende como próximo salto, com prioridade (menor vence) e prazo. Complementa (e
+// substituirá) o legado Hub.coverageCities; cidade do próprio hub vale como cobertura
+// implícita quando não há linha explícita (ver consolidationQueue.ts).
+model HubCoverage {
+  id             String        @id @default(uuid())
+  hubId          String
+  hub            Hub           @relation(fields: [hubId], references: [id], onDelete: Cascade)
+  cityIbgeCode   String
+  cityName       String
+  state          String
+  leadTimeDays   Int?
+  priority       Int           @default(100)
+  active         Boolean       @default(true)
+  pricingTableId String?
+  pricingTable   PricingTable? @relation(fields: [pricingTableId], references: [id], onDelete: SetNull)
+  tdeValue       Decimal?
+  tdeUnit        CoverageFeeUnit @default(PERCENT_FREIGHT)
+  tdeFixed       Decimal?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([hubId, cityIbgeCode])
+  @@index([cityIbgeCode, active])
+  @@index([pricingTableId])
+}
+
+enum CoverageFeeUnit {
+  PERCENT_FREIGHT
+  PERCENT_FREIGHT_BASE
+  PERCENT_NF
+  RS_KG
+}
+
+model HubRoute {
+  id        String         @id @default(uuid())
+  hubId     String
+  hub       Hub            @relation(fields: [hubId], references: [id], onDelete: Cascade)
+  name      String
+  notes     String?
+  active    Boolean        @default(true)
+  stops     HubRouteStop[]
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+
+  @@unique([hubId, name])
+  @@index([hubId, active])
+}
+
+model HubRouteStop {
+  id           String   @id @default(uuid())
+  routeId      String
+  route        HubRoute @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  sequence     Int
+  cityIbgeCode String
+  cityName     String
+  state        String
+
+  @@unique([routeId, cityIbgeCode])
+  @@unique([routeId, sequence])
+  @@index([cityIbgeCode])
 }
 
 // Onboarding do Hub (dados do depósito, responsável, documentos, bancários; simétrico ao Link)
@@ -245,7 +447,7 @@ model HubOnboarding {
   documents   Json? // { cnpjUrl?, proofOfAddressUrl? }
   bankData    Json? // { bank, agency, account, holderName, pixKey, pixKeyType }
 
-  onboardingComplete Boolean @default(false)
+  onboardingComplete Boolean  @default(false)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 }
@@ -256,8 +458,8 @@ model HubOnboarding {
 
 model Link {
   id     String @id @default(uuid())
-  userId String @unique
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId String? @unique
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   // Person (Pessoa - CPF/CNPJ único)
   personId String?
@@ -272,14 +474,39 @@ model Link {
   // Vehicle (vehicleTypeId set by admin on approval when null)
   vehicleTypeId String?
   vehicleType   VehicleType? @relation(fields: [vehicleTypeId], references: [id])
-  vehiclePlate  String
+  vehiclePlate  String?
   vehicleYear   Int?
+  trailerPlate  String? // Carreta/reboque 1 (composição veicular, CIOT)
+  trailer2Plate String? // Carreta/reboque 2 (bitrem/rodotrem, composição veicular)
+  trailer3Plate String? // Carreta/reboque 3 (rodotrem; até 4 placas com o cavalo)
+  vehicleAxles  Int? // Número de eixos — crítico para cálculo de piso mínimo ANTT
+
+  // Composição veicular: cada placa é uma VehicleUnit reutilizável (fonte da verdade).
+  // As colunas vehicle*/trailer*/rntrc acima ficam como espelho legado até a limpeza.
+  tractionUnitId String?
+  tractionUnit   VehicleUnit? @relation("LinkTractionUnit", fields: [tractionUnitId], references: [id], onDelete: SetNull)
+  trailer1UnitId String?
+  trailer1Unit   VehicleUnit? @relation("LinkTrailer1Unit", fields: [trailer1UnitId], references: [id], onDelete: SetNull)
+  trailer2UnitId String?
+  trailer2Unit   VehicleUnit? @relation("LinkTrailer2Unit", fields: [trailer2UnitId], references: [id], onDelete: SetNull)
+  trailer3UnitId String?
+  trailer3Unit   VehicleUnit? @relation("LinkTrailer3Unit", fields: [trailer3UnitId], references: [id], onDelete: SetNull)
 
   // Documents
   cnhNumber String?
   cnhExpiry DateTime?
   crlvUrl   String?
   photoUrl  String?
+
+  // CIOT / ANTT (transportador contratado)
+  rntrc                String? // Registro ANTT do transportador
+  carrierType          LinkCarrierType?
+  vehicleOwnerDocument String? // CPF/CNPJ do proprietário do veículo, se diferente do próprio Link
+  vehicleOwnerName     String?
+  vehicleChassi        String? // Obrigatório no Gravar Veículo da eFrete
+  vehicleRenavam       String?
+  vehicleBodyType      String? // TipoCarroceria eFrete: Aberta | FechadaOuBau | Granelera | PortaContainer | Sider | NaoAplicavel
+  vehicleWheelType     String? // TipoRodado eFrete: Truck | Toco | Cavalo | NaoAplicavel
 
   // Coverage areas
   homeBase       String // Base city
@@ -293,16 +520,136 @@ model Link {
   // Status
   approvalStatus LinkApprovalStatus @default(PENDING)
   active         Boolean            @default(false)
+  createdByHubId String?
+  approvedByUserId String?
+  approvedAt DateTime?
 
   // WhatsApp (Evolution API)
   whatsappPhone String?
   whatsappOptIn Boolean @default(false)
 
-  manifests     Manifest[]
-  onboarding    LinkOnboarding?
+  manifests         Manifest[]
+  onboarding        LinkOnboarding?
+  pricingAgreements LinkPricingAgreement[]
+  drivers           Driver[]
+  driverCarriers    DriverCarrier[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  @@index([createdByHubId])
+}
+
+enum VehicleUnitRole {
+  TRACTION // Cavalo / caminhão trator (placa principal)
+  TRAILER // Reboque / carreta / semirreboque
+}
+
+// Unidade física de veículo, identificada pela placa. Cadastrada uma vez e reutilizada em qualquer
+// composição/viagem. Histórico futuro (manutenção, pneus) se pendura AQUI, não na viagem.
+// RNTRC e RENAVAM são obrigatórios por unidade (decisão do negócio) — ver vehicleUnitService.
+model VehicleUnit {
+  id    String          @id @default(uuid())
+  plate String          @unique // 7 caracteres alfanuméricos, maiúsculas, sem separador
+  role  VehicleUnitRole
+
+  chassi    String? // 17 caracteres
+  renavam   String?
+  axles     Int? // crítico para o piso mínimo ANTT
+  tareKg    Int? // tara real em kg, exigida para MDF-e
+  capacityKg Int? // capacidade real em kg, exigida para MDF-e
+  capacityM3 Int? // capacidade volumétrica em m³, quando conhecida
+  rntrc     String? // LEGADO somente leitura: o RNTRC vem de rntrcHolderPerson.rntrc (não gravar mais aqui)
+  bodyType  String? // TipoCarroceria eFrete
+  wheelType String? // TipoRodado eFrete
+  brand     String?
+  model     String?
+  year      Int?
+
+  // Proprietário: Person quando existe; documento/nome soltos preservam o legado (Link.vehicleOwner*)
+  ownerPersonId  String?
+  ownerPerson    Person? @relation("VehicleUnitOwner", fields: [ownerPersonId], references: [id], onDelete: SetNull)
+
+  // Responsável RNTRC: quem responde na ANTT (CIOT/MDF-e) por esta unidade. Independe do proprietário do
+  // CRLV (frota agregada/terceirizada); padrão = proprietário na criação. Cada cavalo/reboque tem o seu.
+  rntrcHolderPersonId String?
+  rntrcHolderPerson   Person? @relation("VehicleUnitRntrcHolder", fields: [rntrcHolderPersonId], references: [id], onDelete: SetNull)
+  ownerDocument  String?
+  ownerName      String?
+  mdfeOwnerType  String? // 0 TAC agregado, 1 TAC independente, 2 outros; declarado pelo cadastro
+  licensedState String? // UF real de licenciamento para MDF-e
+  ownerState String? // UF real do proprietário quando diferente do emitente
+
+  active Boolean @default(true)
+
+  tractionLinks Link[] @relation("LinkTractionUnit")
+  trailer1Links Link[] @relation("LinkTrailer1Unit")
+  trailer2Links Link[] @relation("LinkTrailer2Unit")
+  trailer3Links Link[] @relation("LinkTrailer3Unit")
+  manifestAssignments ManifestVehicleAssignment[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([role])
+  @@index([ownerPersonId])
+  @@index([rntrcHolderPersonId])
+}
+
+enum LinkCarrierType {
+  TAC // Transportador Autônomo de Carga
+  ETC // Empresa de Transporte de Cargas
+  CTC // Cooperativa de Transporte de Cargas
+  FROTA // Frota própria contratada
+}
+
+// Motorista — papel vinculado a um Link (transportador contratado). Um TAC autônomo
+// tem exatamente 1 Driver (espelhando os próprios dados); ETC/CTC podem ter N.
+model Driver {
+  id     String @id @default(uuid())
+  linkId String?
+  link   Link?   @relation(fields: [linkId], references: [id], onDelete: SetNull)
+
+  // Endereço do motorista (obrigatório no Gravar Motorista da eFrete) — reaproveita Person
+  // em vez de duplicar campos; TAC autônomo aponta pro mesmo Person do próprio Link.
+  personId String?
+  person   Person? @relation(fields: [personId], references: [id], onDelete: SetNull)
+
+  name      String
+  document  String    @unique // CPF
+  phone     String
+  birthDate DateTime? // Obrigatório no Gravar Motorista da eFrete
+  cnhNumber String?
+  cnhExpiry DateTime?
+  cnhRegistry String?
+  cnhState String?
+  cnhIssuedAt DateTime?
+  cnhFirstIssuedAt DateTime?
+  cnhCategory String?
+  toxicologyExpiry DateTime?
+  blockedReason String? @db.Text
+
+  active Boolean @default(true)
+
+  manifests Manifest[] @relation("ManifestDriver")
+  manifestAssignments ManifestDriverAssignment[]
+  carriers DriverCarrier[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([linkId])
+}
+
+model DriverCarrier {
+  driverId  String
+  driver    Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  linkId    String
+  link      Link     @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@id([driverId, linkId])
+  @@index([linkId])
 }
 
 // Onboarding data for Link (documents, contacts, vehicle photos, bank, video)
@@ -321,7 +668,7 @@ model LinkOnboarding {
   documentsCarreta Json?
 
   // Contacts: personal (3), professional (3+)
-  contactsPersonal  Json? // [{ name, phone, relation }]
+  contactsPersonal     Json? // [{ name, phone, relation }]
   contactsProfessional Json? // [{ name, phone, companyOrRole }]
 
   // Vehicle photos (JSON: [{ url, label? }])
@@ -362,9 +709,9 @@ model PricingRoute {
   destCode   String
   destName   String
 
-  tables  PricingTable[]
-  orders  Order[]
-  active  Boolean        @default(true)
+  tables PricingTable[]
+  orders Order[]
+  active Boolean        @default(true)
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -390,6 +737,9 @@ model PricingTable {
   routeId String?
   route   PricingRoute? @relation(fields: [routeId], references: [id], onDelete: SetNull)
 
+  coverageOnly Boolean       @default(false)
+  coverages    HubCoverage[]
+
   // Freight configuration
   freightValue Float? // Numeric value
   freightUnit  FreightUnit // RS_KG, PERCENT, RS_M3, RS_UNIT
@@ -411,8 +761,9 @@ model PricingTable {
   cubeFactor  Float? // Ex: 300 kg/m³
 
   // ICMS
-  icmsIncluded Boolean @default(false)
-  icmsPercent  Float? // If not included, how much to add
+  icmsIncluded Boolean  @default(false)
+  icmsUnit     IcmsUnit @default(PERCENT)
+  icmsPercent  Float? // valor conforme icmsUnit
 
   // Ad Valorem Threshold
   adValoremThreshold Float? // "If value > X, charge advalorem separately"
@@ -452,6 +803,12 @@ enum TollUnit {
   FIXED // Fixed value
 }
 
+enum IcmsUnit {
+  PERCENT
+  DIVISOR
+  FIXED
+}
+
 model MinFreightRange {
   id             String       @id @default(uuid())
   pricingTableId String
@@ -469,9 +826,13 @@ model MinFreightRange {
 // ========================================
 
 model Demand {
-  id       String @id @default(uuid())
-  clientId String
-  client   Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  id          String @id @default(uuid())
+  orderNumber Int    @unique // numero sequencial de pedido, continua a numeracao do sistema legado
+  /// Opcional de propósito: cliente (conta faturável) não é necessariamente o emitente/destinatário
+  /// da NF-e — se resolve depois, quando o frete (CIF/FOB/REDESPACHO) é decidido na confirmação de
+  /// chegada (ver `resolvePayerClient.ts`). Nunca bloquear a criação da Demand por falta de Client.
+  clientId    String?
+  client      Client? @relation(fields: [clientId], references: [id], onDelete: SetNull)
 
   // NF Info
   nfNumber String
@@ -500,15 +861,23 @@ model Demand {
   quotedAt      DateTime?
   quotedTableId String?
 
-  // Manifest (when assigned)
-  manifestId String?
-  manifest   Manifest? @relation(fields: [manifestId], references: [id], onDelete: SetNull)
-
   // Events
-  events DemandEvent[]
+  events      DemandEvent[]
+  attachments DemandAttachment[]
 
   // Metadata
-  sourceType DemandSource // CHAT, FORM, BATCH, API
+  sourceType DemandSource // CHAT, FORM, BATCH, API, intake sources, etc.
+
+  // Intake / pré-entrada universal (PR002+)
+  documentType       DemandDocumentType?
+  documentKey        String?
+  externalReference  String?
+  expectedHubId      String?
+  expectedHub        Hub?                @relation("DemandExpectedHub", fields: [expectedHubId], references: [id], onDelete: SetNull)
+  intakeCompleteness CompletenessLevel   @default(INCOMPLETE)
+  missingFields      String[]            @default([])
+  declarationData    Json?
+  rawInputData       Json?
 
   // Order relationship
   order Order?
@@ -516,8 +885,15 @@ model Demand {
   // Invoices
   invoices Invoice[]
 
+  // Origem em documento descoberto via Distribuição NF-e (triagem, sourceType DFE_ACBR)
+  nfeDistribuicaoOrigin NfeDistribuicaoDocumento[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  @@unique([sourceType, externalReference])
+  @@index([expectedHubId])
+  @@index([status, expectedHubId])
 }
 
 enum DemandIntent {
@@ -531,18 +907,27 @@ enum DemandSource {
   FORM // Via form
   BATCH // Batch upload
   API // B2B integration
+  DFE_ACBR // Distribuição NF-e ACBr (PR003)
+  NFE_KEY // Chave NF escaneada/digitada
+  MANUAL_HUB // Entrada manual no Hub
+  DECLARATION // Declaração de conteúdo
+}
+
+enum DemandDocumentType {
+  NFE
+  DECLARATION
+  CTE
+  MANUAL_REFERENCE
+  NO_DOCUMENT_YET
 }
 
 enum DemandStatus {
+  AWAITING_ARRIVAL // Pré-entrada: aguardando chegada física no Hub
   PENDING // Awaiting quote
   QUOTED // Quoted
   APPROVED // Client approved
-  ASSIGNED // In manifest
-  COLLECTED // Collected
-  IN_TRANSIT // In transit
-  AT_HUB // At HUB
-  OUT_FOR_DELIVERY // Out for delivery
-  DELIVERED // Delivered
+  CONVERTED // Virou pedido (fronteira da posse)
+  LOST
   CANCELLED // Cancelled
 }
 
@@ -569,8 +954,20 @@ model DemandEvent {
 // MANIFESTS
 // ========================================
 
+enum ManifestTripType {
+  TRANSFER
+  DELIVERY
+  TRANSFER_DELIVERY
+  REGIONAL_DISTRIBUTION // reservado — sem comportamento operacional no PR001
+}
+
 model Manifest {
   id String @id @default(uuid())
+
+  // Trip classification
+  tripType  ManifestTripType @default(TRANSFER)
+  destHubId String?
+  destHub   Hub?             @relation("ManifestDestHub", fields: [destHubId], references: [id], onDelete: SetNull)
 
   // Assignment
   linkId String?
@@ -578,14 +975,54 @@ model Manifest {
   hubId  String?
   hub    Hub?    @relation(fields: [hubId], references: [id], onDelete: SetNull)
 
+  // Motorista da viagem (passo "Definir Motorista", separado do Link/transportador contratado)
+  driverId String?
+  driver   Driver? @relation("ManifestDriver", fields: [driverId], references: [id], onDelete: SetNull)
+  driverAssignments ManifestDriverAssignment[]
+  vehicleAssignments ManifestVehicleAssignment[]
+  compositionSnapshot Json?
+  corrections ManifestCorrection[]
+  cancelledLegs ManifestCancelledLeg[]
+
+  // CIOT
+  ciotTipoViagemOverride CiotTipoViagem?
+  ciotDispensado         Boolean         @default(false)
+  ciotDispensadoMotivo   String?
+
+  // Capa da viagem (Fatia C)
+  fiscalEmitterId    String?
+  fiscalEmitter      FiscalEmitter?            @relation("ManifestFiscalEmitter", fields: [fiscalEmitterId], references: [id], onDelete: SetNull)
+  plannedDepartureAt DateTime?
+  plannedArrivalAt   DateTime?
+  notes              String?                   @db.Text
+  seloLacre          String? // lacre(s) da carroceria, separados por vírgula quando houver mais de um
+  cargoInsuranceAverbacao String? // número(s) de averbação do seguro da viagem (nAver do MDF-e), separados por vírgula/;/quebra de linha
+  liberacao          String?
+  kmSaida            Float? // gravado no início real da viagem (startManifest)
+  kmChegada          Float? // gravado na conclusão da última parada
+  arrivedAt          DateTime? // veículo chegou ao hub de destino (antes da conferência); viagem sem paradas
+  arrivedByUserId    String? // quem registrou a chegada
+  freightAgreement   ManifestFreightAgreement?
+
   // Vehicle type
   vehicleTypeId String
   vehicleType   VehicleType @relation(fields: [vehicleTypeId], references: [id])
 
   // Route
-  origin      String
-  destination String
-  stops       Json? // Array of intermediate stops
+  origin                      String
+  originCity                  String?
+  originState                 String?
+  originCityIbgeCode          String?
+  destination                 String
+  destinationCity             String?
+  destinationState            String?
+  destinationCityIbgeCode     String?
+  startsWithCollection        Boolean @default(false)
+  stops                       Json? // legado — nunca consumido pela lógica de pernas; ver ManifestStop (Fatia B)
+
+  // Pontos manuais opcionais de percurso. OrderLeg só se vincula quando a parada
+  // representa uma descarga operacional, nunca por inferência automática.
+  tripStops ManifestStop[]
 
   // Occupancy
   totalWeight Float @default(0)
@@ -595,8 +1032,8 @@ model Manifest {
   // Status
   status ManifestStatus @default(DRAFT)
 
-  // Assigned demands
-  demands Demand[]
+  // Assigned legs
+  legs OrderLeg[]
 
   // Orders
   orders Order[]
@@ -606,9 +1043,14 @@ model Manifest {
 
   // Acceptance
   offeredAt       DateTime?
+  firstOfferedAt  DateTime?
+  creationAuditComplete Boolean @default(true)
   acceptedAt      DateTime?
   rejectedAt      DateTime?
   rejectionReason String?
+  cancelledAt DateTime?
+  cancellationReason String? @db.Text
+  archivedAt DateTime?
 
   // Execution
   startedAt   DateTime?
@@ -616,6 +1058,19 @@ model Manifest {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  // Fiscal travel documents (MDF-e, CIOT and future trip-level docs)
+  fiscalDocuments  ManifestFiscalDocument[]
+  fiscalClosureTask FiscalClosureTask?
+  deliveryAttempts DeliveryAttempt[]
+  payables Payable[]
+  ciotEmissionJobs CiotEmissionJob[]
+}
+
+enum CiotTipoViagem {
+  PADRAO // Lotação — 1 contratante, valida piso mínimo, não permite retificação
+  FRACIONADO // Composição de carga multi-cliente (modelo Teia)
+  TAC_AGREGADO // Múltiplas viagens com o mesmo TAC em até 30 dias
 }
 
 enum ManifestStatus {
@@ -627,25 +1082,293 @@ enum ManifestStatus {
   CANCELLED // Cancelled
 }
 
+model ManifestDriverAssignment {
+  manifestId String
+  manifest Manifest @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  driverId String
+  driver Driver @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  sequence Int
+  isPrimary Boolean @default(false)
+  createdAt DateTime @default(now())
+
+  @@id([manifestId, driverId])
+  @@unique([manifestId, sequence])
+  @@index([driverId])
+}
+
+model ManifestVehicleAssignment {
+  id            String      @id @default(uuid())
+  manifestId    String
+  manifest      Manifest    @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  vehicleUnitId String
+  vehicleUnit   VehicleUnit @relation(fields: [vehicleUnitId], references: [id], onDelete: Restrict)
+  slot          Int
+  createdAt     DateTime    @default(now())
+
+  @@unique([manifestId, slot])
+  @@unique([manifestId, vehicleUnitId])
+  @@index([vehicleUnitId])
+}
+
+enum ManifestCorrectionStatus {
+  PENDING_FISCAL
+  APPLIED
+  REJECTED
+}
+
+model ManifestCorrection {
+  id                  String                   @id @default(uuid())
+  manifestId          String
+  manifest            Manifest                 @relation(fields: [manifestId], references: [id], onDelete: Restrict)
+  actorUserId         String
+  reason              String                   @db.Text
+  kind                String
+  before              Json
+  after               Json
+  status              ManifestCorrectionStatus @default(PENDING_FISCAL)
+  fiscalImpact        String?                  @db.Text
+  successorManifestId String?
+  createdAt           DateTime                 @default(now())
+  resolvedAt          DateTime?
+
+  @@index([manifestId, createdAt])
+}
+
+model ManifestCancelledLeg {
+  id         String   @id @default(uuid())
+  manifestId String
+  manifest   Manifest @relation(fields: [manifestId], references: [id], onDelete: Restrict)
+  orderId    String
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  legData    Json
+  createdAt  DateTime @default(now())
+
+  @@unique([manifestId, orderId])
+  @@index([orderId])
+}
+
+enum ManifestFiscalDocType {
+  MDFE
+  CIOT
+}
+
+enum ManifestFiscalDocStatus {
+  DRAFT
+  READY
+  SENT
+  REJECTED
+  AUTHORIZED
+  CLOSED
+  CANCELLED
+}
+
+enum FiscalEnvironment {
+  HOMOLOGACAO
+  PRODUCAO
+}
+
+enum FiscalProvider {
+  SIMULATED
+  ACBR
+  NUVEM_FISCAL
+  FOCUS_NFE
+  TECNOSPEED
+  PLUGNOTAS
+  OTHER
+}
+
+enum FiscalProviderStatus {
+  NOT_CONFIGURED
+  PENDING
+  READY
+  ERROR
+}
+
+enum FiscalCertificateStatus {
+  MISSING
+  READY
+  EXPIRED
+  INVALID
+}
+
+enum FiscalTaxRegime {
+  SIMPLES_NACIONAL
+  LUCRO_PRESUMIDO
+  LUCRO_REAL
+  MEI
+  OUTRO
+}
+
+model FiscalEmitter {
+  id String @id @default(uuid())
+
+  personId String
+  person   Person @relation(fields: [personId], references: [id], onDelete: Restrict)
+
+  hubId String?
+  hub   Hub?    @relation(fields: [hubId], references: [id], onDelete: SetNull)
+
+  displayName    String?
+  tradeName      String?
+  logoUrl        String?
+  logoStorageKey String?
+  footerNote     String? @db.Text
+
+  rntrc            String?
+  taxRegime        FiscalTaxRegime?
+  crt              String?
+  cteSeries        Int               @default(1)
+  lastCteNumber    Int               @default(0)
+  lastDceNumber    Int               @default(0)
+  lastMinutaNumber Int               @default(0)
+  /// MDF-e (mod. 58): série e último número emitido — sequência local por emitente (Math.random era usado antes)
+  mdfeSeries       Int               @default(1)
+  lastMdfeNumber   Int               @default(0)
+  /// CFOP padrão do CT-e (e DC-e quando não informado no cálculo)
+  defaultCteCfop   String?
+  /// CST do ICMS padrão do CT-e (e DC-e quando não informado no cálculo)
+  defaultCteCst    String?
+  /// Seguro da carga (RCTR-C) do emitente — grupo seg do MDF-e (respSeg=1)
+  cargoInsurerName           String?
+  cargoInsurerCnpj           String?
+  cargoInsurancePolicyNumber String?
+  /// Averbação eletrônica do seguro (AT&M). Senha cifrada com sealSecret; nunca devolvida pela API.
+  averbacaoProvider      CargoAverbacaoProvider @default(NONE)
+  atmCode                String?
+  atmUser                String?
+  atmPasswordEncrypted   String?                @db.Text
+  atmEnvironment         FiscalEnvironment      @default(HOMOLOGACAO)
+  /// Flags da apólice: iriam como ObsCont RASTREADO/OCD no CT-e (ainda não ligado ao mapper).
+  cargoTracked           Boolean                @default(false)
+  cargoLoadUnloadCovered Boolean                @default(false)
+  /// Declara o MDF-e autorizado na AT&M (averbação do RC-V, ramo 59).
+  atmDeclareMdfe         Boolean                @default(true)
+  /// Recusa do RC-V pela AT&M bloqueia a saída da viagem (padrão: só avisa).
+  rcvBlocksDeparture     Boolean                @default(false)
+  /// De onde saem o peso e o valor da carga no MDF-e de viagem de uma UF e o peso do encerramento do CIOT:
+  /// TRIP_COUNTER = totais da viagem (peso taxado: maior entre real e cubado);
+  /// ORDER_REAL_WEIGHT = soma dos pedidos (valor da NF e peso real). MDF-e de várias UFs sempre soma os pedidos.
+  mdfeCargoTotalsSource  MdfeCargoTotalsSource  @default(TRIP_COUNTER)
+  environment      FiscalEnvironment @default(HOMOLOGACAO)
+  efreteEnvironment FiscalEnvironment @default(HOMOLOGACAO)
+
+  provider          FiscalProvider       @default(SIMULATED)
+  providerEmitterId String?
+  providerStatus    FiscalProviderStatus @default(NOT_CONFIGURED)
+
+  certificateStorageKey        String?
+  certificateFileName          String?
+  certificatePasswordEncrypted String?                 @db.Text
+  certificateExpiresAt         DateTime?
+  certificateFingerprint       String?
+  certificateStatus            FiscalCertificateStatus @default(MISSING)
+
+  active                 Boolean @default(true)
+  defaultForHub          Boolean @default(false)
+  /// Opt-in explícito: liga a varredura automática 2x/dia da Distribuição NF-e para este CNPJ como destinatário.
+  /// Nunca ligar sem antes semear FiscalDistribuicaoCheckpoint.ultimoNsu (ver bootstrap-nsu) — o coordenador
+  /// e o processor recusam-se a rodar dist-nsu a partir de NSU=0 (custo retroativo de ~90 dias em créditos).
+  distribuicaoNfeEnabled Boolean @default(false)
+
+  freightCalculations       OrderFreightCalculation[]
+  manifestFiscalDocuments   ManifestFiscalDocument[]
+  nfeDistribuicaoDocumentos NfeDistribuicaoDocumento[]
+  manifestsAsTripEmitter    Manifest[]                 @relation("ManifestFiscalEmitter")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([personId])
+  @@index([hubId])
+  @@index([active])
+}
+
+model ManifestFiscalDocument {
+  id         String   @id @default(uuid())
+  manifestId String
+  manifest   Manifest @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+
+  fiscalEmitterId String?
+  fiscalEmitter   FiscalEmitter? @relation(fields: [fiscalEmitterId], references: [id], onDelete: SetNull)
+
+  documentType ManifestFiscalDocType
+  status       ManifestFiscalDocStatus @default(DRAFT)
+
+  number       String?
+  series       Int?
+  environment  String?
+  accessKey    String?
+  protocol     String?
+  statusReason String? @db.Text
+  xmlUrl       String?
+  pdfUrl       String?
+  /// Id do documento no provedor fiscal (ACBr: id do MDF-e). Fonte única para consultar/baixar/encerrar.
+  providerDocId String?
+  /// UF de descarregamento do MDF-e (um MDF-e por UF). Nulo = registro anterior à regra (cobre a viagem toda).
+  unloadUf     String?
+  rawPayload   Json?
+  rawResponse  Json?
+
+  authorizedAt DateTime?
+  rejectedAt   DateTime?
+  closedAt     DateTime?
+  cancelledAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  averbacao    ManifestAverbacao?
+
+  @@index([manifestId])
+  @@index([fiscalEmitterId])
+  @@index([documentType, status])
+}
+
+enum FiscalClosureTaskStatus {
+  PENDING
+  PROCESSING
+  DONE
+  RECONCILIATION_REQUIRED
+}
+
+model FiscalClosureTask {
+  id         String                  @id @default(uuid())
+  manifestId String                  @unique
+  manifest   Manifest                @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  status     FiscalClosureTaskStatus @default(PENDING)
+  reason     String?                 @db.Text
+  startedAt  DateTime?
+  finishedAt DateTime?
+  // Repetição automática com espera crescente (fiscalClosureProcessor): tentativas feitas e próxima janela.
+  attemptCount  Int                  @default(0)
+  nextAttemptAt DateTime?
+  createdAt  DateTime                @default(now())
+  updatedAt  DateTime                @updatedAt
+
+  @@index([status, updatedAt])
+}
+
 // ========================================
 // FEEDBACK/LEARNING
 // ========================================
 
 model ConsolidationFeedback {
-  id      String @id @default(uuid())
-  adminId String
-  admin   Admin  @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  id          String    @id @default(uuid())
+  adminId     String?
+  admin       Admin?    @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  actorUserId String?
+  actorRole   UserRole?
 
   action FeedbackAction
 
   // Context
-  demandIds          String[]
+  orderIds           String[]
   suggestedManifests Json
   finalManifests     Json?
 
   // Metrics for learning
   utilizationBefore Float?
   utilizationAfter  Float?
+  marginBefore      Float?
+  marginAfter       Float?
 
   createdAt DateTime @default(now())
 }
@@ -766,6 +1489,25 @@ model ChatLLMRotation {
   @@index([configId])
 }
 
+// Identidade visual global (impressos: minuta, CT-e, MDF-e, etc.)
+model VisualIdentity {
+  id String @id // aplicação usa sempre "default"
+
+  legalName   String? // razão social
+  tradeName   String? // nome fantasia
+  cnpjDisplay String?
+  phone       String?
+  email       String?
+  addressLine String?
+  footerNote  String?
+
+  logoUrl        String?
+  logoStorageKey String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 model LLMApiKey {
   id         String      @id @default(uuid())
   providerId String      @unique
@@ -841,9 +1583,10 @@ model AccountCompany {
   tradeName String?
 
   // Default address
-  address String?
-  city    String?
-  state   String?
+  address      String?
+  city         String?
+  state        String?
+  cityIbgeCode String?
 
   isPrimary Boolean @default(false)
 
@@ -1130,6 +1873,10 @@ model Order {
   currentHubId String?
   currentHub   Hub?    @relation(fields: [currentHubId], references: [id], onDelete: SetNull)
 
+  // Modalidade e hub da primeira entrada informados pelo operador. Nulo em pedidos legados.
+  intakeMode  String?
+  intakeHubId String?
+
   // Status do pedido
   status OrderStatus @default(PENDING)
 
@@ -1140,17 +1887,19 @@ model Order {
   // Pessoas (entrada manual)
   freightTerm           FreightTerm?
   remetentePersonId     String?
-  remetentePerson       Person?   @relation("OrderRemetente", fields: [remetentePersonId], references: [id], onDelete: SetNull)
+  remetentePerson       Person?       @relation("OrderRemetente", fields: [remetentePersonId], references: [id], onDelete: SetNull)
   destinatarioPersonId  String?
-  destinatarioPerson    Person?   @relation("OrderDestinatario", fields: [destinatarioPersonId], references: [id], onDelete: SetNull)
+  destinatarioPerson    Person?       @relation("OrderDestinatario", fields: [destinatarioPersonId], references: [id], onDelete: SetNull)
   consignatarioPersonId String?
-  consignatarioPerson   Person?   @relation("OrderConsignatario", fields: [consignatarioPersonId], references: [id], onDelete: SetNull)
+  consignatarioPerson   Person?       @relation("OrderConsignatario", fields: [consignatarioPersonId], references: [id], onDelete: SetNull)
   expedidorPersonId     String?
-  expedidorPerson       Person?   @relation("OrderExpedidor", fields: [expedidorPersonId], references: [id], onDelete: SetNull)
+  expedidorPerson       Person?       @relation("OrderExpedidor", fields: [expedidorPersonId], references: [id], onDelete: SetNull)
   redespachantePersonId String?
-  redespachantePerson   Person?   @relation("OrderRedespachante", fields: [redespachantePersonId], references: [id], onDelete: SetNull)
+  redespachantePerson   Person?       @relation("OrderRedespachante", fields: [redespachantePersonId], references: [id], onDelete: SetNull)
   origemPrestacao       String?
+  origemIbgeCode        String?
   fimPrestacao          String?
+  fimIbgeCode           String?
   routeId               String?
   route                 PricingRoute? @relation(fields: [routeId], references: [id], onDelete: SetNull)
   collectionData        Json? // { address, contact, scheduledAt, needsHelper }
@@ -1159,14 +1908,24 @@ model Order {
   createdAt      DateTime  @default(now()) // Quando foi criado (coletado/entrou no CD)
   enteredAtHubAt DateTime? // Quando entrou no HUB/CD
 
+  // Pernas de transporte (multi-perna)
+  legs OrderLeg[]
+  cancelledTripLegs ManifestCancelledLeg[]
+  deliveryAttempts DeliveryAttempt[]
+
   // Histórico completo (todos os eventos desde Opportunity até entrega)
-  history OrderHistory[]
+  history     OrderHistory[]
+  attachments OrderAttachment[]
 
   // Faturamento
   invoices Invoice[]
+  invoiceItems InvoiceItem[]
 
   // Notas fiscais do pedido (múltiplas NFs por pedido)
   invoicesRel OrderInvoice[]
+
+  // Medidas dos volumes (cubagem por volume: qtd × C×L×A em cm)
+  packages OrderPackage[]
 
   // Cálculos de frete (CT-e / Minuta)
   freightCalculations OrderFreightCalculation[]
@@ -1205,6 +1964,9 @@ model OrderHistory {
   // Relacionamento com DemandEvent (se aplicável)
   demandEventId String?
 
+  // Quem registrou o evento (evento com porquê — NORTE #25). Nulo em eventos antigos/sistema.
+  actorUserId String?
+
   createdAt DateTime @default(now())
 
   @@index([orderId])
@@ -1231,9 +1993,9 @@ enum OrderInvoiceType {
 }
 
 model OrderInvoice {
-  id           String           @id @default(uuid())
-  orderId      String
-  order        Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  id      String @id @default(uuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   type         OrderInvoiceType
   nfNumber     String
@@ -1257,21 +2019,34 @@ model OrderInvoice {
 // ========================================
 
 enum FreightDocType {
-  CTE    // Conhecimento de Transporte Eletrônico (fiscal)
+  CTE // Conhecimento de Transporte Eletrônico (fiscal)
+  DCE // Declaração de Conteúdo Eletrônica (fiscal)
   MINUTA // Documento interno (sem validação fiscal)
 }
 
 enum FreightCalcMethod {
-  ESPECIAL     // Tabelas pré-cadastradas do pagador
+  ESPECIAL // Tabelas pré-cadastradas do pagador
   TARIFA_GERAL // Tarifas por rota
-  INFORMADO    // Calculadora manual
+  INFORMADO // Calculadora manual
 }
 
 enum FreightCalcStatus {
-  DRAFT           // Rascunho
-  CALCULATED      // Calculado
-  MINUTA_EMITTED  // Minuta emitida
-  CTE_AUTHORIZED  // CT-e autorizado SEFAZ
+  DRAFT // Rascunho
+  CALCULATED // Calculado
+  CTE_READY // CT-e validado e pronto para envio fiscal
+  CTE_SENT // CT-e enviado ao provedor fiscal / SEFAZ
+  CTE_PROCESSING // Worker confirmou POST /cte e está fazendo polling assíncrono
+  CTE_REJECTED // CT-e rejeitado com pendências recuperáveis
+  CTE_PENDING_RECONCILIATION // Timeout de polling OU fila pausada por crédito — precisa de ação manual, NUNCA é rejeição automática
+  MINUTA_EMITTED // Minuta emitida
+  CTE_AUTHORIZED // CT-e autorizado SEFAZ
+  CTE_CANCEL_PENDING // Pedido de cancelamento enviado ao provedor; evento ainda sem confirmação (conciliar por consulta)
+  CTE_CANCELLED // CT-e cancelado (evento 110111 registrado pelo provedor)
+  DCE_READY // DC-e pronto para envio
+  DCE_SENT
+  DCE_REJECTED
+  DCE_AUTHORIZED
+  DCE_CANCELLED
 }
 
 model OrderFreightCalculation {
@@ -1279,13 +2054,15 @@ model OrderFreightCalculation {
   orderId String
   order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
-  documentType FreightDocType
-  emissorId    String
-  emissor      Hub    @relation(fields: [emissorId], references: [id], onDelete: Restrict)
+  documentType    FreightDocType
+  emissorId       String
+  emissor         Hub            @relation(fields: [emissorId], references: [id], onDelete: Restrict)
+  fiscalEmitterId String?
+  fiscalEmitter   FiscalEmitter? @relation(fields: [fiscalEmitterId], references: [id], onDelete: SetNull)
 
   calculationMethod FreightCalcMethod
   pricingTableId    String?
-  pricingTable      PricingTable? @relation(fields: [pricingTableId], references: [id], onDelete: SetNull)
+  pricingTable      PricingTable?     @relation(fields: [pricingTableId], references: [id], onDelete: SetNull)
   routeId           String?
 
   originCity  String?
@@ -1295,29 +2072,81 @@ model OrderFreightCalculation {
   cst         String?
   observacoes String? @db.Text
 
-  volumes      Float  @default(0)
-  weight       Float  @default(0)
-  cubedWeight  Float?
-  cubage       Float?
-  nfValue      Float  @default(0)
-  commodity    String?
+  volumes     Float   @default(0)
+  weight      Float   @default(0)
+  cubedWeight Float?
+  cubage      Float?
+  nfValue     Float   @default(0)
+  commodity   String?
 
   freightTotal    Float  @default(0)
   breakdown       Json?
   icmsValue       Float?
   effectiveWeight Float?
 
-  minutaNumber  String?
-  cteAccessKey  String?
-  cteProtocol   String?
-  status        FreightCalcStatus @default(DRAFT)
+  minutaNumber     String?
+  cteNumber        String?
+  cteSeries        Int?
+  cteEnvironment   String?
+  cteAccessKey     String?
+  cteProtocol      String?
+  cteStatusReason  String?           @db.Text
+  cteXml           String?           @db.Text
+  cteXmlUrl        String?
+  ctePdfUrl        String?
+  cteXmlStorageKey String?
+  ctePdfStorageKey String?
+  cteAuthorizedAt  DateTime?
+  cteRejectedAt    DateTime?
+  cteCancelledAt   DateTime?
+  cteCancelReason  String?           @db.Text
+  cteCancelProtocol String?
+  cteCancelRequestedAt DateTime?
+  cteCancelRequestedByUserId String?
+  cteCancelXmlStorageKey String?
+  /// Cartas de correção (CC-e 110110) pedidas ao provedor: lista de eventos com correções, status e protocolo.
+  cteCorrections   Json?
+  status           FreightCalcStatus @default(DRAFT)
+
+  dceNumber       String?
+  dceSeries       Int?
+  dceEnvironment  String?
+  dceAccessKey    String?
+  dceProtocol     String?
+  dceStatusReason String?   @db.Text
+  dceXml          String?   @db.Text
+  dcePdfUrl       String?
+  dceAuthorizedAt DateTime?
+  dceRejectedAt   DateTime?
+  dceCancelledAt  DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  cteEmissionJobs CteEmissionJob[]
+  cargoAverbacao  CargoAverbacao?
+
   @@index([orderId])
   @@index([emissorId])
+  @@index([fiscalEmitterId])
   @@index([pricingTableId])
+}
+
+// Último NSU Distribuição DF-e (ACBr) por CNPJ/CPF + ambiente
+model FiscalDistribuicaoCheckpoint {
+  id        String   @id @default(uuid())
+  cpfCnpj   String // só dígitos
+  ambiente  String // homologacao | producao
+  ultimoNsu String   @default("0") // NSU como string para suportar inteiros grandes
+  updatedAt DateTime @updatedAt
+
+  /// Cooldown de 1 req/hora que a SEFAZ aplica à Distribuição DF-e por CNPJ+ambiente. Gravado em
+  /// `solicitarDistribuicaoNfe` (acbrDistribuicaoNfe.ts) — now()+1h em sucesso, ou now()+N minutos
+  /// quando a própria SEFAZ recusa informando o tempo de espera. Null = nenhuma chamada recente.
+  distNfeNextAllowedAt DateTime?
+
+  @@unique([cpfCnpj, ambiente])
+  @@index([cpfCnpj])
 }
 
 // ========================================
@@ -1341,6 +2170,8 @@ model Invoice {
 
   // Número da fatura
   invoiceNumber String @unique // Ex: "FAT-2026-001"
+  receipts InvoiceReceipt[]
+  items InvoiceItem[]
 
   // Relacionamentos (pode faturar por Order, Demand ou Manifest)
   orderId String?
@@ -1357,10 +2188,10 @@ model Invoice {
   account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
   // Valores
-  subtotal  Float // Valor do frete
-  taxes     Float @default(0) // Impostos
-  discounts Float @default(0) // Descontos
-  total     Float // Total a pagar
+  subtotal  Decimal @db.Decimal(14, 2) // Valor do frete
+  taxes     Decimal @default(0) @db.Decimal(14, 2) // Impostos
+  discounts Decimal @default(0) @db.Decimal(14, 2) // Descontos
+  total     Decimal @db.Decimal(14, 2) // Total a pagar
 
   // Status
   status InvoiceStatus @default(PENDING)
@@ -1387,6 +2218,91 @@ model Invoice {
   @@index([invoiceNumber])
 }
 
+model InvoiceItem {
+  id          String   @id @default(uuid())
+  invoiceId   String
+  invoice     Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  description String
+  amount      Decimal  @db.Decimal(14, 2)
+  createdAt   DateTime @default(now())
+
+  @@unique([invoiceId, orderId])
+  @@index([orderId])
+}
+
+model InvoiceReceipt {
+  id               String   @id @default(uuid())
+  invoiceId        String
+  invoice          Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  amount           Decimal  @db.Decimal(14, 2)
+  receivedAt       DateTime
+  reference        String?
+  evidenceStorageKey String?
+  idempotencyKey   String   @unique
+  createdByUserId  String
+  reversedAt       DateTime?
+  reversedByUserId String?
+  reversalReason   String?
+  createdAt        DateTime @default(now())
+
+  @@index([invoiceId, receivedAt])
+}
+
+enum PayableBeneficiaryType {
+  LINK
+  PARTNER
+  HUB
+  OTHER
+}
+
+enum PayableStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+model Payable {
+  id                  String                 @id @default(uuid())
+  beneficiaryType     PayableBeneficiaryType
+  beneficiaryName     String
+  beneficiaryDocument String?
+  sourceType          String
+  sourceId            String?
+  manifestId          String?
+  manifest            Manifest?              @relation(fields: [manifestId], references: [id], onDelete: Restrict)
+  description         String
+  amount              Decimal                @db.Decimal(14, 2)
+  dueDate             DateTime
+  status              PayableStatus          @default(PENDING)
+  payments            PayablePayment[]
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  @@unique([sourceType, sourceId])
+  @@index([status, dueDate])
+  @@index([manifestId])
+}
+
+model PayablePayment {
+  id                 String   @id @default(uuid())
+  payableId          String
+  payable            Payable  @relation(fields: [payableId], references: [id], onDelete: Restrict)
+  amount             Decimal  @db.Decimal(14, 2)
+  paidAt             DateTime
+  reference          String?
+  evidenceStorageKey String?
+  idempotencyKey     String   @unique
+  createdByUserId    String
+  reversedAt         DateTime?
+  reversedByUserId   String?
+  reversalReason     String?
+  createdAt          DateTime @default(now())
+
+  @@index([payableId, paidAt])
+}
+
 enum InvoiceStatus {
   PENDING // Pendente de pagamento
   PAID // Pago
@@ -1400,29 +2316,674 @@ enum InvoiceStatus {
 
 model PipelineColumn {
   id String @id @default(uuid())
-  
+
   // Identificação
-  name String // "Aguardando Cliente", "Em Negociação", etc.
+  name  String // "Aguardando Cliente", "Em Negociação", etc.
   color String @default("#3B82F6") // Cor da coluna (hex)
-  
+
   // Mapeamento para stages (opcional - se baseada em stage)
   stage OpportunityStage? // Se null, é coluna personalizada
-  
+
   // Ordem
   order Int @default(0) // Ordem de exibição
-  
+
   // Filtros (opcional)
   filters Json? // { accountId, source, etc. }
-  
+
   // Status
   active Boolean @default(true)
-  
+
   // Opportunities nesta coluna
   opportunities Opportunity[]
-  
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  
+
   @@index([order])
   @@index([stage])
 }
+
+// ========================================
+// FATIA 1 — LOGISTICS MULTI-LEG (OrderLeg)
+// ========================================
+
+model OrderLeg {
+  id            String        @id @default(uuid())
+  orderId       String
+  order         Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  manifestId    String
+  manifest      Manifest      @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  sequence      Int // ordem na jornada (1, 2, 3...)
+  legType       LegType // COLETA | TRANSFERENCIA | ENTREGA
+  executedBy    ExecutedBy // HUB | LINK
+  originHubId   String? // hub de origem da perna (null na coleta na ponta)
+  destHubId     String? // hub de destino da perna (null na entrega final)
+  // Parada/descarga desta viagem a que a perna pertence (Fatia B). Null = parada única
+  // implícita (comportamento anterior à Fatia B, preservado sem migração de dado).
+  stopId        String?
+  stop          ManifestStop? @relation(fields: [stopId], references: [id], onDelete: SetNull)
+  deliveryAttempts DeliveryAttempt[]
+  startedAt     DateTime?
+  completedAt   DateTime?
+  allocatedCost Float?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@unique([orderId, manifestId])
+  @@index([orderId])
+  @@index([manifestId])
+  @@index([stopId])
+}
+
+// Uma parada/descarga real dentro de uma viagem — permite manifesto TRANSFER visitando N
+// hubs ou DELIVERY com N clientes, cada um concluído independentemente (ver
+// completeManifestStop em manifestLifecycle.ts).
+model ManifestStop {
+  id               String     @id @default(uuid())
+  manifestId       String
+  manifest         Manifest   @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  sequence         Int // ordem da parada na viagem (1, 2, 3...)
+  destHubId        String? // TRANSFER: hub de destino desta parada
+  destHub          Hub?       @relation("ManifestStopDestHub", fields: [destHubId], references: [id], onDelete: SetNull)
+  destinationLabel String? // DELIVERY: rótulo/endereço livre do cliente desta parada
+  destCity         String? // necessário para infMunDescarga do MDF-e quando não há destHubId
+  destState        String?
+  destCityIbgeCode String?
+  purpose          ManifestStopPurpose @default(PASSAGE)
+  plannedArrivalAt DateTime?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  arrivedAt        DateTime? // veículo chegou nesta parada (antes da conferência)
+  arrivedByUserId  String? // quem registrou a chegada
+  legs             OrderLeg[]
+  deliveryAttempts DeliveryAttempt[]
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  @@unique([manifestId, sequence])
+  @@index([manifestId])
+  @@index([destHubId])
+}
+
+enum DeliveryAttemptResult {
+  DELIVERED
+  PARTIAL
+  FAILED
+}
+
+enum DeliveryNextAction {
+  REATTEMPT
+  RETURN_TO_HUB
+  TRANSFER
+}
+
+model DeliveryAttempt {
+  id                 String                @id @default(uuid())
+  manifestId         String
+  manifest           Manifest              @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  orderId            String
+  order              Order                 @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  legId              String
+  leg                OrderLeg              @relation(fields: [legId], references: [id], onDelete: Cascade)
+  stopId             String?
+  stop               ManifestStop?         @relation(fields: [stopId], references: [id], onDelete: SetNull)
+  result             DeliveryAttemptResult
+  expectedQuantity   Int?
+  deliveredQuantity  Int?
+  receiverName       String?
+  occurredAt         DateTime
+  recordedByUserId   String
+  performedByUserId  String?
+  evidenceStorageKey String?
+  exceptionReason    String?               @db.Text
+  nextAction         DeliveryNextAction?
+  idempotencyKey     String                @unique
+  createdAt          DateTime              @default(now())
+
+  @@index([legId, occurredAt])
+  @@index([orderId, occurredAt])
+  @@index([manifestId, stopId])
+}
+
+enum ManifestStopPurpose {
+  PASSAGE
+  OPERATIONAL
+  TRANSFER
+  COLLECTION
+  DELIVERY
+}
+
+enum LegType {
+  COLETA
+  TRANSFERENCIA
+  ENTREGA
+}
+
+enum ExecutedBy {
+  HUB
+  LINK
+}
+
+enum HubRole {
+  RECEBIMENTO
+  COLETA
+  DISTRIBUICAO
+  TRIAGEM
+}
+
+// Carta Frete estruturada (Fatia C) — valor real acordado com o Link/transportador para esta
+// viagem específica. Quando existe, é a fonte oficial de custo do Link (substitui a estimativa
+// de LinkPricingAgreement em calculateLinkCost/getManifestMargin).
+model ManifestFreightAgreement {
+  id                       String   @id @default(uuid())
+  manifestId               String   @unique
+  manifest                 Manifest @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+  freteBruto               Float
+  adiantamento             Float    @default(0)
+  pedagio                  Float    @default(0)
+  irrf                     Float    @default(0)
+  inss                     Float    @default(0)
+  issqn                    Float    @default(0)
+  sestSenat                Float    @default(0)
+  outrosDescontos          Float    @default(0)
+  outrosDescontosDescricao String?
+  saldoLiquido             Float // sempre recalculado no backend — nunca aceitar input direto
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+}
+
+model LinkPricingAgreement {
+  id              String       @id @default(uuid())
+  linkId          String
+  link            Link         @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  originCity      String
+  destinationCity String
+  vehicleTypeCode String // Code referencing VehicleType
+  flatRate        Float
+  ratePerM3       Float? // Opcional: adicional por metro cúbico
+  ratePerKg       Float? // Opcional: adicional por kg
+  costMode        LinkCostMode @default(FLAT)
+  active          Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([linkId])
+  @@index([originCity, destinationCity])
+}
+
+model HubCommissionAgreement {
+  id                  String   @id @default(uuid())
+  hubId               String
+  hub                 Hub      @relation(fields: [hubId], references: [id], onDelete: Cascade)
+  handlingFeePerOrder Float    @default(0) // taxa de manuseio físico fixa por pedido
+  percentOfFreight    Float? // comissão em % sobre o frete cobrado do cliente
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([hubId])
+}
+
+enum LinkCostMode {
+  FLAT
+  PER_M3
+  PER_KG
+}
+
+enum CteEmissionJobPhase {
+  QUEUED
+  EMPRESA_ENSURING
+  SUBMITTED
+  POLLING
+  DOWNLOADING_FILES
+  DONE
+  FAILED
+  PENDING_RECONCILIATION
+}
+
+model CteEmissionJob {
+  id     String                  @id @default(uuid())
+  calcId String
+  calc   OrderFreightCalculation @relation(fields: [calcId], references: [id], onDelete: Cascade)
+
+  queueJobId      String?             @unique
+  providerDocId   String?             @unique
+  // Marca persistida antes de enviar à ACBr. Versão nula identifica jobs anteriores à guarda.
+  submissionGuardVersion Int?
+  submitStartedAt DateTime?
+  inputSnapshot   Json?
+  rejectionCode   String?
+  rejectionReason String?             @db.Text
+  phase           CteEmissionJobPhase @default(QUEUED)
+  attemptCount    Int                 @default(0)
+  maxAttempts     Int                 @default(24)
+  lastPolledAt    DateTime?
+  nextPollAt      DateTime?
+  lastHttpStatus  Int?
+  lastError       String?             @db.Text
+  pausedForQuota  Boolean             @default(false)
+  xmlDownloadedAt DateTime?
+  pdfDownloadedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([calcId])
+  @@index([phase, nextPollAt])
+}
+
+enum CiotEmissionJobPhase {
+  QUEUED
+  CADASTROS_ENSURING // Gravar Motorista/Proprietário/Veículo
+  SUBMITTED
+  POLLING
+  DOWNLOADING_FILES
+  DONE
+  FAILED
+  PENDING_RECONCILIATION
+}
+
+// Emissão de CIOT via eFrete é assíncrona (fila) — API externa pode dar timeout, e reenvio
+// direto do request HTTP geraria CIOT duplicado (multa ANTT). idOperacaoCliente é a chave
+// de idempotência: antes de qualquer POST, o worker consulta se ela já existe no eFrete.
+model CiotEmissionJob {
+  id         String   @id @default(uuid())
+  manifestId String
+  manifest   Manifest @relation(fields: [manifestId], references: [id], onDelete: Cascade)
+
+  queueJobId                  String?              @unique
+  idOperacaoCliente           String               @unique // "CIOT-<manifestId>"
+  codigoIdentificacaoOperacao String?              @unique // CIOT retornado pela eFrete
+  environment                 String?
+  tipoViagem                  CiotTipoViagem
+  // "Carta Frete": valores/impostos/distância digitados pelo Hub/Admin no momento da emissão
+  // (não tem lugar fixo no schema do Manifest — é dado pontual da operação de transporte).
+  requestData                 Json
+  phase                       CiotEmissionJobPhase @default(QUEUED)
+  attemptCount                Int                  @default(0)
+  maxAttempts                 Int                  @default(24)
+  lastPolledAt                DateTime?
+  nextPollAt                  DateTime?
+  lastHttpStatus              Int?
+  lastError                   String?              @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([manifestId])
+  @@index([phase, nextPollAt])
+}
+
+enum SystemAlertCategory {
+  FISCAL_PROVIDER_QUOTA
+  FISCAL_PROVIDER_ERROR
+  FISCAL_DISTRIBUICAO_NFE_QUOTA
+  FISCAL_DISTRIBUICAO_NFE_NOT_SEEDED
+  FISCAL_ENCERRAMENTO_PENDENTE
+  OPERATIONAL_ARRIVAL_DIVERGENCE
+  OPERATIONAL_STOCK_AGING
+  OPERATIONAL_TRIP_LATE
+  OPERATIONAL_UNROUTED
+  /// Número de CT-e/MDF-e que o TSM ia usar já existe no arquivo do legado (mesma série): foi pulado.
+  FISCAL_NUMBERING_CONFLICT
+  /// Backup do banco/arquivos sem sucesso recente, ou teste de restauração falhou.
+  BACKUP_STALE
+  GENERIC
+}
+
+enum SystemAlertSeverity {
+  INFO
+  WARNING
+  CRITICAL
+}
+
+enum SystemAlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+model SystemAlert {
+  id       String              @id @default(uuid())
+  category SystemAlertCategory
+  severity SystemAlertSeverity @default(WARNING)
+  status   SystemAlertStatus   @default(OPEN)
+  title    String
+  message  String              @db.Text
+  context  Json?
+
+  createdAt            DateTime  @default(now())
+  acknowledgedAt       DateTime?
+  acknowledgedByUserId String?
+  resolvedAt           DateTime?
+
+  // Fila de exceções do hub (TSM O.S.): dono, prazo e desfecho.
+  hubId            String? // hub que precisa agir
+  dueAt            DateTime?
+  resolvedByUserId String? // null + resolutionNote = resolvido pelo sistema
+  resolutionNote   String? @db.Text
+
+  @@index([status])
+  @@index([category])
+  @@index([hubId, status])
+}
+
+// ========================================
+// NUMERAÇÃO SEQUENCIAL DE PEDIDOS
+// ========================================
+
+model OrderSequenceConfig {
+  id         String   @id @default("global")
+  lastNumber Int      @default(0)
+  updatedAt  DateTime @updatedAt
+  updatedBy  String?
+}
+
+// ========================================
+// CONFIGURAÇÕES DA OPERAÇÃO (registro único)
+// ========================================
+
+/// Sem registro gravado vale o padrão (ver services/operationSettings.ts).
+model OperationSettings {
+  id                     String     @id @default("global")
+  /// Papéis que podem trocar o status do pedido à mão (PATCH /orders/:id/status). ADMIN sempre incluído.
+  manualOrderStatusRoles UserRole[] @default([ADMIN, HUB, LINK])
+  updatedAt              DateTime   @updatedAt
+  updatedBy              String?
+}
+
+// ========================================
+// DISTRIBUIÇÃO NF-E (ACBr) — varredura de NSU + triagem manual
+// ========================================
+
+enum NfeDistribuicaoDocumentoTipo {
+  RESUMO // resNFe — resumo do documento (não é o nfeProc completo)
+  NFE_PROC // nfeProc — NF-e completa autorizada
+  EVENTO // procEventoNFe — evento (cancelamento, CCe, etc.)
+  DESCONHECIDO // schema não reconhecido — cai em PENDING_RECONCILIATION pra revisão manual
+}
+
+enum NfeDistribuicaoDocumentoStatus {
+  DISCOVERED // Descoberto via dist-nsu, ainda não manifestado
+  MANIFESTED // Ciência da Operação (evento 210210) confirmada
+  READY_FOR_TRIAGE // XML baixado e persistido — pronto pra Hub/Admin decidir
+  CONVERTED // Hub/Admin confirmou: virou Demand
+  DISCARDED // Hub/Admin confirmou: não é carga nossa, descartado
+  FAILED // Erro definitivo (schema desconhecido, chave inválida, etc.)
+  PENDING_RECONCILIATION // 429 esgotou tentativas ou 402 — precisa de ação manual/reprocesso
+}
+
+model NfeDistribuicaoDocumento {
+  id  String @id @default(uuid())
+  nsu String // NSU da distribuição em que este documento apareceu
+
+  accessKey    String                       @unique // chave de acesso, 44 dígitos
+  tipo         NfeDistribuicaoDocumentoTipo
+  cnpjEmitente String // só dígitos — fornecedor/emitente da NF-e
+  ambiente     String // homologacao | producao (mesmo domínio de FiscalDistribuicaoCheckpoint)
+
+  fiscalEmitterId String // nosso CNPJ destinatário monitorado
+  fiscalEmitter   FiscalEmitter @relation(fields: [fiscalEmitterId], references: [id], onDelete: Restrict)
+
+  resumoRaw Json // payload bruto retornado pela distribuição (schema varia por tipo)
+
+  status          NfeDistribuicaoDocumentoStatus @default(DISCOVERED)
+  manifestedAt    DateTime?
+  xmlDownloadedAt DateTime?
+  xmlStorageKey   String?
+  xmlChecksum     String?
+  xmlSize         Int?
+
+  attemptCount   Int     @default(0)
+  lastHttpStatus Int?
+  lastError      String? @db.Text
+  pausedForQuota Boolean @default(false)
+
+  convertedDemandId String?
+  convertedDemand   Demand?   @relation(fields: [convertedDemandId], references: [id], onDelete: SetNull)
+  convertedAt       DateTime?
+  discardedAt       DateTime?
+  discardedByUserId String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([fiscalEmitterId, status])
+  @@index([status])
+  @@index([cnpjEmitente])
+}
+
+model FiscalProviderRequestAudit {
+  id        String   @id @default(uuid())
+  provider  String
+  action    String
+  userId    String
+  hubId     String?
+  accessKey String?
+  status    String
+  result    Json?
+  createdAt DateTime @default(now())
+
+  @@index([provider, action, createdAt])
+  @@index([userId, createdAt])
+  @@index([accessKey])
+}
+
+/// Medidas de um grupo de volumes do pedido (quantidade × comprimento × largura × altura, em cm).
+/// Base da cubagem (peso cubado), do "cabe no veículo" e da futura simulação 3D de carga.
+model OrderPackage {
+  id          String   @id @default(uuid())
+  orderId     String
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  quantity    Int
+  lengthCm    Float
+  widthCm     Float
+  heightCm    Float
+  weightKg    Float?
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([orderId])
+}
+
+
+// ========================================
+// AVERBAÇÃO DO SEGURO DA CARGA (AT&M)
+// ========================================
+
+enum CargoAverbacaoProvider {
+  NONE
+  ATM
+}
+
+/// Fonte do peso e do valor da carga no MDF-e (e do peso no encerramento do CIOT), por emitente fiscal.
+enum MdfeCargoTotalsSource {
+  TRIP_COUNTER // totais da viagem (peso taxado: maior entre real e cubado)
+  ORDER_REAL_WEIGHT // soma dos pedidos (peso real)
+}
+
+enum CargoAverbacaoStatus {
+  PENDING
+  AVERBADO
+  FAILED
+  CANCELLED
+}
+
+/// Averbação de um CT-e autorizado. O numeroAverbacao alimenta o nAver do MDF-e.
+model CargoAverbacao {
+  id                        String                  @id @default(uuid())
+  orderFreightCalculationId String                  @unique
+  orderFreightCalculation   OrderFreightCalculation @relation(fields: [orderFreightCalculationId], references: [id], onDelete: Cascade)
+  provider                  CargoAverbacaoProvider
+  status                    CargoAverbacaoStatus    @default(PENDING)
+  numeroAverbacao           String?
+  protocolo                 String?
+  averbadoAt                DateTime?
+  attemptCount              Int                     @default(0)
+  lastAttemptAt             DateTime?
+  /// Trava por registro: duas rodadas do varredor não averbam o mesmo CT-e.
+  lockedUntil               DateTime?
+  lastError                 String?                 @db.Text
+  rawResponse               Json?
+  /// Todos os DadosSeguro devolvidos: [{numeroAverbacao, cnpjSeguradora, nomeSeguradora, numApolice, ramo, valorAverbado, tpMov}]
+  dadosSeguro               Json?
+  createdAt                 DateTime                @default(now())
+  updatedAt                 DateTime                @updatedAt
+
+  @@index([status])
+}
+
+enum ManifestAverbacaoStatus {
+  PENDING
+  DECLARADO
+  RCV_AVERBADO
+  RCV_RECUSADO
+  FAILED
+}
+
+/// Declaração do MDF-e autorizado na AT&M; o resultado do RC-V (ramo 59) vem na mesma resposta.
+model ManifestAverbacao {
+  id                       String                  @id @default(uuid())
+  manifestFiscalDocumentId String                  @unique
+  manifestFiscalDocument   ManifestFiscalDocument  @relation(fields: [manifestFiscalDocumentId], references: [id], onDelete: Cascade)
+  status                   ManifestAverbacaoStatus @default(PENDING)
+  protocolo                String?
+  chancelaAt               DateTime?
+  rcvCodigo                String?
+  rcvMensagem              String?                 @db.Text
+  attemptCount             Int                     @default(0)
+  lastAttemptAt            DateTime?
+  lockedUntil              DateTime?
+  lastError                String?                 @db.Text
+  rawResponse              Json?
+  createdAt                DateTime                @default(now())
+  updatedAt                DateTime                @updatedAt
+
+  @@index([status])
+}
+
+/// Trilha de auditoria: quem fez o quê pela API (toda escrita autenticada + tentativas de login).
+/// Sem corpo de requisição (CPF/CNPJ, senhas, XML fiscal ficam fora). Só inserção.
+model AuditLog {
+  id          String   @id @default(uuid())
+  createdAt   DateTime @default(now())
+  actorUserId String?
+  actorRoles  String[] @default([])
+  /// E-mail informado no login (só em /api/auth/*, para rastrear tentativa de acesso).
+  subject     String?
+  method      String
+  /// Padrão da rota (ex.: /api/manifests/:id/complete) — agrupa ações iguais.
+  route       String
+  /// Caminho real, sem query string.
+  path        String
+  /// Primeiro parâmetro de rota (`:id`), quando houver.
+  entityId    String?
+  status      Int
+  ip          String?
+  requestId   String?
+
+  @@index([createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([entityId])
+}
+
+enum ExternalFiscalModel {
+  CTE
+  MDFE
+}
+
+enum ExternalFiscalStatus {
+  AUTHORIZED
+  CANCELLED
+  /// MDF-e encerrado
+  CLOSED
+}
+
+/// Documento fiscal emitido FORA do TSM com os nossos CNPJs (histórico do sistema legado e o que for
+/// emitido nele durante uma contingência). Só leitura: serve de arquivo (XML autorizado guardado no
+/// banco, coberto pelo backup) e de trava de numeração — o TSM nunca reusa número/série que já
+/// existe aqui. A verdade fiscal é o XML; os campos são extraídos dele.
+model ExternalFiscalDocument {
+  id                String               @id @default(uuid())
+  model             ExternalFiscalModel
+  /// Chave de 44 dígitos (DV conferido na importação).
+  accessKey         String               @unique
+  emitterCnpj       String
+  series            Int
+  number            Int
+  issuedAt          DateTime
+  environment       FiscalEnvironment
+  status            ExternalFiscalStatus @default(AUTHORIZED)
+  authorizationCStat Int?
+  protocol          String?
+  authorizedAt      DateTime?
+  /// vTPrest do CT-e (valor da prestação); nulo no MDF-e.
+  totalValue        Decimal?             @db.Decimal(14, 2)
+  senderDocument    String?
+  recipientDocument String?
+  takerDocument     String?
+  /// XML autorizado (cteProc/mdfeProc) exatamente como recebido.
+  xml               String               @db.Text
+  xmlSha256         String
+  /// Eventos aplicados (cancelamento, encerramento, CC-e): [{ tpEvento, nSeqEvento, cStat, protocol, at, xmlSha256 }].
+  events            Json                 @default("[]")
+  sourceSystem      String               @default("LEGADO")
+  sourceNote        String?
+  importedByUserId  String?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  @@index([emitterCnpj, model, series, number])
+  @@index([issuedAt])
+}
+
+enum BackupKind {
+  /// pg_dump cifrado enviado para fora do servidor
+  DATABASE
+  /// espelho do bucket de arquivos (XML, comprovantes, certificados) para fora do servidor
+  OBJECTS
+  /// restauração do último dump num banco temporário, com contagem de tabelas-chave
+  RESTORE_TEST
+}
+
+/// Cada execução do serviço de backup (gravado pelo próprio script via psql). O worker alerta quando
+/// não há sucesso recente: backup que falha calado é o mesmo que não ter backup.
+model BackupRun {
+  id         String     @id @default(uuid())
+  kind       BackupKind
+  ok         Boolean
+  startedAt  DateTime
+  finishedAt DateTime   @default(now())
+  sizeBytes  BigInt?
+  /// Onde ficou (caminho no destino externo); nunca credencial.
+  location   String?
+  detail     String?    @db.Text
+
+  @@index([kind, finishedAt])
+}
+
+/// Arquivo do sistema legado: cada linha exportada de lá (CSV/JSON das listagens — pessoas, pedidos,
+/// viagens, CT-e, financeiro, tabelas…) guardada como veio, pesquisável, sem forçar o modelo do TSM.
+/// Garante que nenhum histórico se perde quando a assinatura do legado acabar. Dados vivos (cadastros,
+/// XML fiscal) entram pelos importadores próprios; este arquivo é a memória completa.
+model LegacyRecord {
+  id         String   @id @default(uuid())
+  /// Tipo da listagem de origem, normalizado (ex.: pessoas, pedidos, viagens, ctes, titulos).
+  entity     String
+  /// Identidade da linha no legado (coluna-chave escolhida na importação, ou hash da linha).
+  legacyKey  String
+  data       Json
+  /// Texto da linha em minúsculas sem acento + só dígitos, para busca por nome, documento ou número.
+  searchText String   @db.Text
+  rowHash    String
+  sourceFile String?
+  /// Quantas vezes a linha mudou entre importações (o legado ainda roda na contingência).
+  revisions  Int      @default(0)
+  importedAt DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([entity, legacyKey])
+  @@index([entity])
+}
+

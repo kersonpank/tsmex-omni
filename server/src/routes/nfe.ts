@@ -1,7 +1,9 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import axios from 'axios';
-import { authenticate } from '../middleware/auth.js';
+import { authenticate, authorize, type AuthRequest } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { fetchNfeCompleta } from '../services/fiscal/fetchNfeCompleta.js';
+import prisma from '../lib/prisma.js';
+import { getCargoDataFromDistribuicaoDocument } from '../services/fiscal/nfeDistribuicaoCargoData.js';
 
 const router = Router();
 
@@ -76,7 +78,7 @@ function extractChaveFromUrl(input: string): string {
 }
 
 // GET /api/nfe/:chave
-router.get('/:chave', authenticate, async (req: Request, res: Response, next: NextFunction) => {
+router.get('/:chave', authenticate, authorize('ADMIN', 'HUB'), async (req: Request, res: Response, next: NextFunction) => {
   try {
     const raw = decodeURIComponent(Array.isArray(req.params.chave) ? req.params.chave[0] : req.params.chave);
     const chave = extractChaveFromUrl(raw);
@@ -90,19 +92,28 @@ router.get('/:chave', authenticate, async (req: Request, res: Response, next: Ne
       throw new AppError('Não foi possível interpretar a chave NF-e', 400);
     }
 
-    // Busca razão social do emitente via BrasilAPI (gratuita, sem autenticação)
     let emitenteRazaoSocial: string | null = null;
     let emitenteTradeName: string | null = null;
-    try {
-      const cnpjRes = await axios.get(
-        `https://brasilapi.com.br/api/cnpj/v1/${parsed.cnpjEmit}`,
-        { timeout: 5000 }
-      );
-      emitenteRazaoSocial = cnpjRes.data?.razao_social ?? null;
-      emitenteTradeName = cnpjRes.data?.nome_fantasia ?? null;
-    } catch {
-      // BrasilAPI falhou — retorna sem razão social, não bloqueia operação
-    }
+    let emitenteMunicipio: string | null = null;
+    let emitenteCep: string | null = null;
+    let emitenteLogradouro: string | null = null;
+    let emitenteNumero: string | null = null;
+    let emitenteBairro: string | null = null;
+
+    // Leitura estritamente local. Este GET nunca consulta a ACBr/SEFAZ.
+    const localDocument = await prisma.nfeDistribuicaoDocumento.findUnique({
+      where: { accessKey: chave }, select: { tipo: true, xmlStorageKey: true },
+    });
+    const cargoData = localDocument ? await getCargoDataFromDistribuicaoDocument(localDocument).catch(() => null) : null;
+
+    if (cargoData?.emitente?.razaoSocial) emitenteRazaoSocial = cargoData.emitente.razaoSocial;
+    if (cargoData?.emitente?.municipio) emitenteMunicipio = cargoData.emitente.municipio;
+
+    // IE (Inscrição Estadual): resolve pela fonte mais barata — Person já cadastrado > XML da
+    // NF-e já baixado via Distribuição ACBr (grátis, já pago) > Sintegra (crédito, só se as
+    // duas anteriores não resolverem). Nunca bloqueia a resposta se qualquer etapa falhar.
+    const emitenteIe = cargoData?.emitente?.ie;
+    const destinatarioIe = cargoData?.destinatario?.ie;
 
     res.json({
       success: true,
@@ -115,11 +126,73 @@ router.get('/:chave', authenticate, async (req: Request, res: Response, next: Ne
         cnpjEmitente: parsed.cnpjEmit,
         emitenteRazaoSocial,
         emitenteTradeName,
+        emitenteMunicipio,
+        emitenteCep,
+        emitenteLogradouro,
+        emitenteNumero,
+        emitenteBairro,
+        emitenteIe: emitenteIe ?? null,
+        destinatario: cargoData?.destinatario?.cnpj
+          ? {
+              cnpj: cargoData.destinatario.cnpj,
+              razaoSocial: cargoData.destinatario.razaoSocial || null,
+              ie: destinatarioIe ?? null,
+              // Diferente do emitente, o destinatário não tem enriquecimento externo (BrasilAPI)
+              // — o XML da Distribuição NF-e é a única fonte de endereço disponível.
+              municipio: cargoData.destinatario.municipio || null,
+              uf: cargoData.destinatario.uf || null,
+              cep: cargoData.destinatario.cep || null,
+              logradouro: cargoData.destinatario.logradouro || null,
+              numero: cargoData.destinatario.numero || null,
+              bairro: cargoData.destinatario.bairro || null,
+              // `2` = isento de inscrição — só esse valor autoriza marcar Person.stateRegistration
+              // = 'ISENTO' automaticamente (ver HubArrivalSheet.tsx); `9` (não contribuinte) ou
+              // ausência do campo não vira isenção, fica em branco pra revisão humana.
+              indIEDest: cargoData.destinatario.indIEDest ?? null,
+            }
+          : null,
+        // Presente independente de o Hub ser ou não o destinatário — a NF-e pode declarar um
+        // transportador diferente de quem está bipando (ex.: Hub é a transportadora contratada).
+        transportador: cargoData?.transportador?.cnpj
+          ? {
+              cnpj: cargoData.transportador.cnpj,
+              razaoSocial: cargoData.transportador.razaoSocial || null,
+              ie: cargoData.transportador.ie ?? null,
+            }
+          : null,
+        // Presente só quando a busca completa falhou por um motivo acionável na UI (hoje: só
+        // rate-limit de 1h/CNPJ da SEFAZ) — permite mostrar o motivo real em vez de um "não
+        // identificado" genérico (ver EntradaTab.tsx).
+        distribuicaoIndisponivel: null,
         modelo: parsed.mod === '55' ? 'NF-e' : parsed.mod === '57' ? 'CT-e' : parsed.mod,
       },
     });
   } catch (err) {
     next(err);
+  }
+});
+
+// Consulta potencialmente cobrada, isolada da operação e disponível apenas a ADMIN.
+router.post('/:chave/fetch-from-provider', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+  let audit: { chave?: string; hubId?: string } = {};
+  try {
+    const chave = extractChaveFromUrl(decodeURIComponent(Array.isArray(req.params.chave) ? req.params.chave[0] : req.params.chave));
+    if (chave.length !== 44) throw new AppError('Chave NF-e inválida (deve ter 44 dígitos)', 400);
+    const hubId = typeof req.body?.hubId === 'string' ? req.body.hubId : undefined;
+    if (!hubId) throw new AppError('Informe o Hub para a consulta explícita ao provedor.', 400);
+    audit = { chave, hubId };
+    const result = await fetchNfeCompleta(hubId, chave);
+    await prisma.fiscalProviderRequestAudit.create({ data: {
+      provider: 'ACBR', action: 'NFE_CONS_CHAVE', userId: req.user!.id, hubId, accessKey: chave,
+      status: result.cargo ? 'SUCCESS' : 'NOT_FOUND', result: { found: Boolean(result.cargo), unavailable: result.distribuicaoIndisponivel ? { ...result.distribuicaoIndisponivel } : null },
+    } });
+    res.json({ success: true, data: result, warning: 'Esta ação pode consumir crédito do provedor fiscal.' });
+  } catch (error) {
+    if (audit.chave) await prisma.fiscalProviderRequestAudit.create({ data: {
+      provider: 'ACBR', action: 'NFE_CONS_CHAVE', userId: req.user!.id, hubId: audit.hubId,
+      accessKey: audit.chave, status: 'FAILED', result: { error: error instanceof Error ? error.message : String(error) },
+    } }).catch(() => undefined);
+    next(error);
   }
 });
 

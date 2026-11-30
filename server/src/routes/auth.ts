@@ -1,17 +1,21 @@
 import { Router, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import { z } from 'zod';
+import { signSessionToken } from '../lib/sessionToken.js';
+import { newPasswordSchema } from '../lib/passwordPolicy.js';
 import prisma from '../lib/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { authenticate, AuthRequest } from '../middleware/auth.js';
+import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
+import { verifyLinkInvite } from '../services/linkInvite.js';
 
 const router = Router();
 
 // Validation schemas
 const registerSchema = z.object({
-    email: z.string().email('Invalid email'),
-    password: z.string().min(6, 'Password must be at least 6 characters'),
+    email: z.string().trim().toLowerCase().email('Invalid email'),
+    // Conta existente prova a senha ATUAL (pode ser antiga/fraca) para ganhar papel; a regra de
+    // senha nova vale só quando o usuário é criado (checada logo antes do hash).
+    password: z.string().min(1, 'Password is required'),
     role: z.enum(['ADMIN', 'CLIENT', 'LINK']),
     // Client-specific fields
     companyName: z.string().optional(),
@@ -29,7 +33,7 @@ const registerSchema = z.object({
 });
 
 const loginSchema = z.object({
-    email: z.string().email('Invalid email'),
+    email: z.string().trim().toLowerCase().email('Invalid email'),
     password: z.string().min(1, 'Password is required'),
 });
 
@@ -42,32 +46,34 @@ function inferDocumentType(doc: string): 'CPF' | 'CNPJ' {
     return digits.length === 11 ? 'CPF' : 'CNPJ';
 }
 
-// Generate JWT token
-function generateToken(userId: string): string {
-    const secret = process.env.JWT_SECRET;
-    if (!secret) throw new AppError('JWT secret not configured', 500);
+// Hash descartável (mesmo custo do cadastro) usado quando o usuário não existe.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('dummy-password-for-timing', 10);
 
-    const expiresIn = process.env.JWT_EXPIRES_IN || '7d';
-
-    return jwt.sign(
-        { userId },
-        secret,
-        { expiresIn } as jwt.SignOptions
-    );
-}
 
 // POST /api/auth/register
-router.post('/register', async (req, res: Response, next: NextFunction) => {
+const register = async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const data = registerSchema.parse(req.body);
+        const provision = req.user?.roles.includes('ADMIN') === true;
+        // Cadastro público: só CLIENT e LINK (LINK nasce PENDING até aprovação do ADMIN).
+        if (!provision && data.role === 'ADMIN') {
+            throw new AppError('Este perfil deve ser cadastrado por um administrador.', 403);
+        }
+        if (data.role === 'CLIENT' && (!data.companyName || !data.document || !data.contactName || !data.phone)) {
+            throw new AppError('Informe empresa, documento, contato e telefone.', 400);
+        }
 
         const existingUser = await prisma.user.findUnique({
             where: { email: data.email },
             include: { link: true, client: true, admin: true },
         });
 
-        // Se usuário existe: adicionar papel em vez de erro (multi-conta)
+        // Se usuário existe: adicionar papel (multi-conta) somente provando a senha da conta.
         if (existingUser) {
+            if (!provision) {
+                const passwordOk = await bcrypt.compare(data.password, existingUser.password);
+                if (!passwordOk) throw new AppError('Conta já cadastrada. Faça login ou informe a senha correta para adicionar o perfil.', 401);
+            }
             const hasRole = (existingUser.roles ?? []).includes(data.role as any);
             if (hasRole) {
                 throw new AppError(`Este email já possui o perfil ${data.role}. Faça login.`, 400);
@@ -103,7 +109,10 @@ router.post('/register', async (req, res: Response, next: NextFunction) => {
                 }
                 return { ...existingUser, roles: newRoles };
             });
-            const token = generateToken(user.id);
+            if (provision) {
+                return res.status(201).json({ success: true, data: { id: user.id, email: user.email, roles: user.roles } });
+            }
+            const token = signSessionToken(user);
             const payload: { user: { id: string; email: string; roles: string[] }; token: string; linkId?: string } = {
                 user: { id: user.id, email: user.email, roles: user.roles },
                 token,
@@ -113,8 +122,7 @@ router.post('/register', async (req, res: Response, next: NextFunction) => {
             return res.status(201).json({ success: true, data: payload });
         }
 
-        // Novo usuário
-        const hashedPassword = await bcrypt.hash(data.password, 10);
+        const hashedPassword = await bcrypt.hash(newPasswordSchema.parse(data.password), 10);
 
         const user = await prisma.$transaction(async (tx) => {
             const newUser = await tx.user.create({
@@ -151,6 +159,9 @@ router.post('/register', async (req, res: Response, next: NextFunction) => {
                 let accountId: string | null = null;
                 let accountCompanyId: string | null = null;
 
+                if (existingCompany && !provision) {
+                    throw new AppError('Empresa já cadastrada. Solicite acesso ao administrador.', 409);
+                }
                 if (existingCompany) {
                     accountId = existingCompany.accountId;
                     accountCompanyId = existingCompany.id;
@@ -279,7 +290,10 @@ router.post('/register', async (req, res: Response, next: NextFunction) => {
             return newUser;
         });
 
-        const token = generateToken(user.id);
+        if (provision) {
+            return res.status(201).json({ success: true, data: { id: user.id, email: user.email, roles: user.roles } });
+        }
+        const token = signSessionToken(user);
         const payload: { user: { id: string; email: string; roles: string[] }; token: string; linkId?: string } = {
             user: { id: user.id, email: user.email, roles: user.roles },
             token,
@@ -299,6 +313,33 @@ router.post('/register', async (req, res: Response, next: NextFunction) => {
         }
         next(error);
     }
+};
+
+router.post('/register', register);
+router.post('/provision', authenticate, authorize('ADMIN'), register);
+
+router.post('/claim-link', async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const data = z.object({ token: z.string().min(1), email: z.string().trim().toLowerCase().email(), password: z.string().min(1) }).parse(req.body);
+        const linkId = verifyLinkInvite(data.token);
+        const existing = await prisma.user.findUnique({ where: { email: data.email }, include: { link: true } });
+        if (existing && (!await bcrypt.compare(data.password, existing.password) || existing.link)) {
+            throw new AppError('Esta conta já existe. Confirme a senha correta ou use outro email sem perfil Link.', 409);
+        }
+        // Conta existente prova a senha atual; conta nova segue a regra de senha.
+        const hashedPassword = existing ? undefined : await bcrypt.hash(newPasswordSchema.parse(data.password), 10);
+        const user = await prisma.$transaction(async (tx) => {
+            const link = await tx.link.findUnique({ where: { id: linkId }, select: { userId: true, approvalStatus: true, active: true } });
+            if (!link || link.userId || link.approvalStatus !== 'APPROVED' || !link.active) throw new AppError('Convite indisponível ou já utilizado.', 409);
+            const claimedUser = existing
+                ? await tx.user.update({ where: { id: existing.id }, data: { roles: { set: [...new Set([...existing.roles, 'LINK' as const])] } } })
+                : await tx.user.create({ data: { email: data.email, password: hashedPassword!, roles: ['LINK'] } });
+            const claimed = await tx.link.updateMany({ where: { id: linkId, userId: null }, data: { userId: claimedUser.id } });
+            if (claimed.count !== 1) throw new AppError('Convite já utilizado.', 409);
+            return claimedUser;
+        });
+        res.status(201).json({ success: true, data: { user: { id: user.id, email: user.email, roles: user.roles }, token: signSessionToken(user), linkId } });
+    } catch (error) { next(error); }
 });
 
 // POST /api/auth/login
@@ -343,20 +384,14 @@ router.post('/login', async (req, res: Response, next: NextFunction) => {
             }
         });
 
-        if (!user) {
+        // Mesma resposta e mesmo trabalho de hash para inexistente / inativo / senha errada
+        // (evita enumeração de contas por mensagem ou por tempo de resposta).
+        const validPassword = await bcrypt.compare(data.password, user?.password ?? DUMMY_PASSWORD_HASH);
+        if (!user || !user.active || !validPassword) {
             throw new AppError('Invalid credentials', 401);
         }
 
-        if (!user.active) {
-            throw new AppError('Account is inactive', 401);
-        }
-
-        const validPassword = await bcrypt.compare(data.password, user.password);
-        if (!validPassword) {
-            throw new AppError('Invalid credentials', 401);
-        }
-
-        const token = generateToken(user.id);
+        const token = signSessionToken(user);
 
         // Build profile for each role (multi-conta)
         const profile: Record<string, any> = {};
@@ -459,6 +494,38 @@ router.get('/me', authenticate, async (req: AuthRequest, res: Response, next: Ne
                 hubOnboarding: user.hubOnboarding,
             }
         });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// POST /api/auth/change-password — troca a própria senha; derruba as outras sessões e devolve token novo.
+router.post('/change-password', authenticate, async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const data = z.object({ currentPassword: z.string().min(1), newPassword: newPasswordSchema }).parse(req.body);
+        const user = await prisma.user.findUnique({ where: { id: req.user!.id }, select: { id: true, password: true } });
+        if (!user || !(await bcrypt.compare(data.currentPassword, user.password))) {
+            throw new AppError('Senha atual incorreta.', 400);
+        }
+        if (await bcrypt.compare(data.newPassword, user.password)) {
+            throw new AppError('A nova senha precisa ser diferente da atual.', 400);
+        }
+        const updated = await prisma.user.update({
+            where: { id: user.id },
+            data: { password: await bcrypt.hash(data.newPassword, 10), tokenVersion: { increment: 1 } },
+            select: { id: true, tokenVersion: true },
+        });
+        res.json({ success: true, data: { token: signSessionToken(updated) }, message: 'Senha alterada. Outras sessões foram encerradas.' });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// POST /api/auth/logout-all — encerra todas as sessões do próprio usuário (celular perdido, senha vazada).
+router.post('/logout-all', authenticate, async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        await prisma.user.update({ where: { id: req.user!.id }, data: { tokenVersion: { increment: 1 } } });
+        res.json({ success: true, message: 'Todas as sessões foram encerradas.' });
     } catch (error) {
         next(error);
     }

@@ -67,24 +67,7 @@ async function createDefaultColumns() {
     return created;
 }
 
-/** Find or create "Concluir cadastro do cliente" column (for add-client-pending) */
-export async function findOrCreateConcluirCadastroColumn() {
-    let col = await prisma.pipelineColumn.findFirst({
-        where: { name: 'Concluir cadastro do cliente', active: true },
-    });
-    if (!col) {
-        const maxOrder = await prisma.pipelineColumn.aggregate({ _max: { order: true } });
-        col = await prisma.pipelineColumn.create({
-            data: {
-                name: 'Concluir cadastro do cliente',
-                color: '#EA580C',
-                stage: null,
-                order: (maxOrder._max.order ?? -1) + 1,
-            },
-        });
-    }
-    return col;
-}
+export { findOrCreateConcluirCadastroColumn } from '../services/billing/concluirCadastroColumn.js';
 
 // ==================== CREATE COLUMN ====================
 
@@ -121,6 +104,49 @@ router.post('/columns', authenticate, authorize('ADMIN'), async (req: AuthReques
         res.status(201).json({
             success: true,
             data: column,
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return next(new AppError(error.errors[0].message, 400));
+        }
+        next(error);
+    }
+});
+
+// ==================== REORDER COLUMNS ====================
+
+// PATCH /api/pipeline/columns/reorder - Reorder columns
+// Precisa vir antes de PATCH /columns/:id: senão "reorder" é lido como id e a reordenação nunca chega aqui.
+router.patch('/columns/reorder', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const schema = z.object({
+            columnIds: z.array(z.string().uuid()).min(1, 'At least one column ID is required'),
+        });
+
+        const { columnIds } = schema.parse(req.body);
+
+        await prisma.$transaction(
+            columnIds.map((id, index) =>
+                prisma.pipelineColumn.update({
+                    where: { id },
+                    data: { order: index }
+                })
+            )
+        );
+
+        const columns = await prisma.pipelineColumn.findMany({
+            where: { active: true },
+            orderBy: { order: 'asc' },
+            include: {
+                _count: {
+                    select: { opportunities: true }
+                }
+            }
+        });
+
+        res.json({
+            success: true,
+            data: columns,
         });
     } catch (error) {
         if (error instanceof z.ZodError) {
@@ -212,48 +238,6 @@ router.delete('/columns/:id', authenticate, authorize('ADMIN'), async (req: Auth
             message: 'Column deleted successfully',
         });
     } catch (error) {
-        next(error);
-    }
-});
-
-// ==================== REORDER COLUMNS ====================
-
-// PATCH /api/pipeline/columns/reorder - Reorder columns
-router.patch('/columns/reorder', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
-    try {
-        const schema = z.object({
-            columnIds: z.array(z.string().uuid()).min(1, 'At least one column ID is required'),
-        });
-
-        const { columnIds } = schema.parse(req.body);
-
-        await prisma.$transaction(
-            columnIds.map((id, index) =>
-                prisma.pipelineColumn.update({
-                    where: { id },
-                    data: { order: index }
-                })
-            )
-        );
-
-        const columns = await prisma.pipelineColumn.findMany({
-            where: { active: true },
-            orderBy: { order: 'asc' },
-            include: {
-                _count: {
-                    select: { opportunities: true }
-                }
-            }
-        });
-
-        res.json({
-            success: true,
-            data: columns,
-        });
-    } catch (error) {
-        if (error instanceof z.ZodError) {
-            return next(new AppError(error.errors[0].message, 400));
-        }
         next(error);
     }
 });

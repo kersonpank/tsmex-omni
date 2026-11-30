@@ -1,13 +1,15 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { UserRole } from '../lib/workspaceRoles';
 
-type UserRole = 'ADMIN' | 'CLIENT' | 'LINK' | 'HUB';
+export type { UserRole };
 
 interface User {
     id: string;
     email: string;
     roles: UserRole[];
     profile?: any;
+    hubId?: string;
 }
 
 interface AuthState {
@@ -15,10 +17,11 @@ interface AuthState {
     token: string | null;
     isAuthenticated: boolean;
     currentRole: UserRole | null; // Papel ativo para navegação
-    login: (email: string, password: string) => Promise<void>;
+    login: (email: string, password: string) => Promise<{ token: string; user: User }>;
     logout: () => void;
     setUser: (user: User, token: string) => void;
     setCurrentRole: (role: UserRole) => void;
+    enterWorkspace: (role: UserRole) => void;
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -39,11 +42,16 @@ export const useAuthStore = create<AuthState>()(
                 set({ currentRole: role });
             },
 
+            enterWorkspace: (role) => {
+                const { user } = useAuthStore.getState();
+                if (!user?.roles?.includes(role)) return;
+                set({ currentRole: role });
+            },
+
             login: async (email, password) => {
-                // Em produção (Docker), usa proxy nginx. Em dev, direto ao backend.
-                const apiUrl = window.location.hostname === 'localhost' && window.location.port === '3000'
-                    ? '/api/auth/login'  // Nginx proxy
-                    : 'http://localhost:3002/api/auth/login';  // Dev local
+                const apiUrl = import.meta.env.DEV
+                    ? 'http://localhost:3002/api/auth/login'
+                    : '/api/auth/login';
 
                 const response = await fetch(apiUrl, {
                     method: 'POST',
@@ -51,12 +59,31 @@ export const useAuthStore = create<AuthState>()(
                     body: JSON.stringify({ email, password }),
                 });
 
-                if (!response.ok) {
-                    const error = await response.json();
-                    throw new Error(error.error || 'Login failed');
+                const raw = await response.text();
+                const trimmed = raw.trim();
+                let body: unknown;
+                if (!trimmed) {
+                    body = {};
+                } else if (trimmed.startsWith('<')) {
+                    throw new Error(
+                        response.status >= 500
+                            ? 'Servidor temporariamente indisponível (erro de gateway). Tente novamente em instantes.'
+                            : 'Resposta inválida do servidor.'
+                    );
+                } else {
+                    try {
+                        body = JSON.parse(trimmed) as unknown;
+                    } catch {
+                        throw new Error('Resposta inválida do servidor.');
+                    }
                 }
 
-                const { data } = await response.json();
+                if (!response.ok) {
+                    const err = body as { error?: string; message?: string };
+                    throw new Error(err.error || err.message || 'Falha no login');
+                }
+
+                const { data } = body as { data: { token: string; user: User } };
                 localStorage.setItem('token', data.token);
                 const firstRole = data.user?.roles?.[0] ?? null;
                 set({

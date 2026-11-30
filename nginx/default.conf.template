@@ -1,0 +1,51 @@
+server {
+    listen 80;
+    server_name localhost;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Resolver DNS interno do Docker (re-resolve upstream para evitar IP obsoleto
+    # após redeploy do service em Swarm/Compose).
+    resolver 127.0.0.11 valid=10s ipv6=off;
+
+    # Gzip compression
+    gzip on;
+    gzip_types text/plain text/css application/json application/javascript text/xml application/xml;
+
+    # Do not cache index.html (or /) so browser always gets current chunk references
+    location = / {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        try_files /index.html =404;
+    }
+    location = /index.html {
+        add_header Cache-Control "no-cache, no-store, must-revalidate";
+        try_files $uri =404;
+    }
+
+    # Handle SPA routing
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Proxy API requests to backend.
+    # NGINX_API_HOST: em Swarm use "tasks.api" (IP da task, evita VIP "api" com connection refused).
+    # Em Compose local: "api" (nome do serviço).
+    # Variável + resolver força re-resolve a cada request (ver resolver acima).
+    location /api {
+        set $api_upstream http://${NGINX_API_HOST}:3002;
+        proxy_pass $api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection 'upgrade';
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_cache_bypass $http_upgrade;
+    }
+
+    # Cache static assets
+    location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+}

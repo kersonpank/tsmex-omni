@@ -1,740 +1,877 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { hubCargoApi, manifestsApi } from '../../lib/api';
+import { hubOrderEditPath, isSafeAppPath, parseHubOrderEditId } from '../../lib/hubOrderEditing';
+import { manifestStatusLabels, manifestStatusTone } from '../../lib/manifestStatusUi';
 import { useAuthStore } from '../../store/authStore';
-import { ordersApi, manifestsApi, linksApi, vehicleTypesApi } from '../../lib/api';
-import type { Manifest, Link, VehicleType } from '../../types/index';
-import BottomNav, { type BottomNavItem } from './BottomNav';
+import { useHubCargoStore } from '../../store/hubCargoStore';
+import type { HubCargoCapabilities, HubCargoSummary, Manifest } from '../../types/index';
 import EntradaTab from '../admin/EntradaTab';
+import InlineNotice from '../ui/InlineNotice';
+import BottomNav, { type BottomNavItem } from './BottomNav';
+import HubOrdersWorkspace from './hub/HubOrdersWorkspace';
+import { HubNavIconHome, HubNavIconManifest, HubNavIconOrders } from './hubNavIcons';
 
-// ── Types ──────────────────────────────────────────────────────────────────
-
-type Tab = 'inicio' | 'entrada' | 'pedidos' | 'manifestos';
-
-interface Order {
-  id: string;
-  status: string;
-  nfNumber?: string;
-  demand?: {
-    id?: string;
-    nfNumber?: string;
-    origin?: string;
-    destination?: string;
-    commodity?: string;
-    weight?: number;
-    volume?: number;
-  };
-  [key: string]: any;
-}
-
-// ── Constants ─────────────────────────────────────────────────────────────
-
-const STATUS_LABEL: Record<string, string> = {
-  PENDING: 'Pendente',
-  AT_HUB: 'No Hub',
-  IN_TRANSIT: 'Em trânsito',
-  OUT_FOR_DELIVERY: 'Saiu p/ entrega',
-  DELIVERED: 'Entregue',
-  CANCELLED: 'Cancelado',
-};
-
-const STATUS_COLOR: Record<string, string> = {
-  PENDING: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
-  AT_HUB: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400',
-  IN_TRANSIT: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400',
-  OUT_FOR_DELIVERY: 'bg-purple-100 text-purple-700',
-  DELIVERED: 'bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400',
-  CANCELLED: 'bg-red-100 text-red-700',
-};
-
-const MANIFEST_STATUS_LABEL: Record<string, string> = {
-  DRAFT: 'Rascunho',
-  PENDING_ACCEPT: 'Ag. aceite',
-  ACCEPTED: 'Aceito',
-  IN_PROGRESS: 'Em andamento',
-  COMPLETED: 'Concluído',
-  CANCELLED: 'Cancelado',
-};
-
-const MANIFEST_STATUS_COLOR: Record<string, string> = {
-  DRAFT: 'bg-slate-100 text-slate-600',
-  PENDING_ACCEPT: 'bg-amber-100 text-amber-700',
-  ACCEPTED: 'bg-blue-100 text-blue-700',
-  IN_PROGRESS: 'bg-indigo-100 text-indigo-700',
-  COMPLETED: 'bg-green-100 text-green-700',
-  CANCELLED: 'bg-red-100 text-red-700',
-};
+type Tab = 'inicio' | 'pedidos' | 'viagens';
+type TripView = 'drafts' | 'outbound' | 'inbound';
+type TripFilter = 'all' | 'today' | 'unassigned';
+type TripSort = 'recent' | 'schedule' | 'route';
 
 const ACTIVE_MANIFEST_STATUSES = ['PENDING_ACCEPT', 'ACCEPTED', 'IN_PROGRESS'];
+const TRIP_PAGE_SIZE = 20;
+const TRIP_VIEWS: Array<{ key: TripView; mobileLabel: string; label: string }> = [
+  { key: 'drafts', mobileLabel: 'Rascunhos', label: 'Rascunhos' },
+  { key: 'outbound', mobileLabel: 'Saindo', label: 'Saindo deste Hub' },
+  { key: 'inbound', mobileLabel: 'Chegando', label: 'Chegando a este Hub' },
+];
+const TRIP_SCROLL_KEY = 'hub-trip-scroll';
 
-// ── Icons ─────────────────────────────────────────────────────────────────
+const toneClasses: Record<string, string> = {
+  neutral: 'tone-neutral',
+  info: 'tone-info',
+  warning: 'tone-warning',
+  success: 'tone-success',
+  danger: 'tone-danger',
+};
 
-const IconHome = () => (
-  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M3 9.75L12 3l9 6.75V21a.75.75 0 01-.75.75H15.75a.75.75 0 01-.75-.75v-4.5a.75.75 0 00-.75-.75h-4.5a.75.75 0 00-.75.75V21a.75.75 0 01-.75.75H3.75A.75.75 0 013 21V9.75z" />
-  </svg>
-);
+const EMPTY_SUMMARY: HubCargoSummary = {
+  stock: {
+    orders: 0,
+    invoices: 0,
+    units: 0,
+    realWeightKg: 0,
+    cubedWeightKg: 0,
+    effectiveWeightKg: 0,
+    volumeM3: 0,
+    fiscalValueBRL: 0,
+    withoutActiveTrip: 0,
+  },
+  incoming: { orders: 0, trips: 0 },
+  awaiting: { demands: 0 },
+  triage: { documents: 0 },
+};
+const EMPTY_CAPABILITIES: HubCargoCapabilities = {
+  canViewOrders: false,
+  canReceive: false,
+  canCreateTrip: false,
+};
 
-const IconPlus = () => (
-  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-  </svg>
-);
+type HubNavigationState = {
+  returnTo?: unknown;
+  returnState?: unknown;
+  cargoScrollY?: number;
+};
 
-const IconClipboard = () => (
-  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
-  </svg>
-);
-
-const IconTruck = () => (
-  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
-  </svg>
-);
-
-const IconX = () => (
-  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-  </svg>
-);
-
-const IconRefresh = () => (
-  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-    <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
-  </svg>
-);
-
-// ── Helpers ───────────────────────────────────────────────────────────────
-
-function getOrderDestination(order: Order): string {
-  return order.demand?.destination ?? order.destination ?? 'Destino desconhecido';
-}
-
-function getOrderNf(order: Order): string {
-  return order.nfNumber ?? order.demand?.nfNumber ?? '—';
-}
-
-function extractArray(res: any): any[] {
-  if (Array.isArray(res)) return res;
-  if (res && Array.isArray(res.data)) return res.data;
+function extractArray(response: any): Manifest[] {
+  if (Array.isArray(response)) return response;
+  if (Array.isArray(response?.data)) return response.data;
   return [];
 }
 
-// ── Manifest Modal ─────────────────────────────────────────────────────────
-
-interface ManifestModalProps {
-  selectedOrders: Order[];
-  links: Link[];
-  vehicleTypes: VehicleType[];
-  onClose: () => void;
-  onCreated: () => void;
+function manifestRoute(manifest: Manifest): string {
+  return `${manifest.origin || 'Origem'} → ${manifest.destination || 'Destino'}`;
 }
 
-const ManifestModal: React.FC<ManifestModalProps> = ({
-  selectedOrders,
-  links,
-  vehicleTypes,
-  onClose,
-  onCreated,
-}) => {
-  const [linkId, setLinkId] = useState('');
-  const [vehicleTypeId, setVehicleTypeId] = useState('');
-  const [notes, setNotes] = useState('');
-  const [scheduledDate, setScheduledDate] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+function isTab(value: string | null): value is Tab {
+  return value === 'inicio' || value === 'pedidos' || value === 'viagens';
+}
 
-  // Derive origin/destination from selected orders
-  const origin =
-    selectedOrders[0]?.demand?.origin ?? selectedOrders[0]?.origin ?? '';
-  const destinations = [
-    ...new Set(selectedOrders.map((o) => getOrderDestination(o))),
-  ];
-  const destination = destinations.join(', ');
+function isTripView(value: string | null): value is TripView {
+  return value === 'drafts' || value === 'outbound' || value === 'inbound';
+}
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!linkId || !vehicleTypeId) {
-      setError('Selecione um motorista e um tipo de veículo.');
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const demandIds = selectedOrders
-        .map((o) => o.demand?.id ?? o.demandId ?? o.id)
-        .filter(Boolean) as string[];
+function isTripFilter(value: string | null): value is TripFilter {
+  return value === 'all' || value === 'today' || value === 'unassigned';
+}
 
-      const res = await manifestsApi.create({
-        vehicleTypeId,
-        origin,
-        destination,
-        demandIds,
-        linkId,
-      });
+function isTripSort(value: string | null): value is TripSort {
+  return value === 'recent' || value === 'schedule' || value === 'route';
+}
 
-      const manifest: Manifest = res.data;
+function normalizedSearch(value: unknown): string {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase('pt-BR');
+}
 
-      // addDemand for each order (in case backend doesn't handle demandIds on create)
-      if (manifest?.id && demandIds.length > 0) {
-        await Promise.allSettled(
-          demandIds.map((did) => manifestsApi.addDemand(manifest.id, did))
-        );
+function manifestSchedule(manifest: Manifest, view: TripView): string | null | undefined {
+  return view === 'inbound' ? manifest.plannedArrivalAt : manifest.plannedDepartureAt;
+}
+
+function isToday(value?: string | null): boolean {
+  if (!value) return false;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return false;
+  const today = new Date();
+  return date.getFullYear() === today.getFullYear()
+    && date.getMonth() === today.getMonth()
+    && date.getDate() === today.getDate();
+}
+
+function filterAndSortTrips(
+  manifests: Manifest[],
+  view: TripView,
+  search: string,
+  filter: TripFilter,
+  sort: TripSort,
+): Manifest[] {
+  const term = normalizedSearch(search.trim());
+  return manifests
+    .filter((manifest) => {
+      if (filter === 'today' && !isToday(manifestSchedule(manifest, view))) return false;
+      if (filter === 'unassigned' && manifest.driver?.name) return false;
+      if (!term) return true;
+
+      const searchable = [
+        manifest.id,
+        manifest.origin,
+        manifest.originCity,
+        manifest.originState,
+        manifest.destination,
+        manifest.destinationCity,
+        manifest.destinationState,
+        manifest.driver?.name,
+        manifest.driver?.document,
+        manifest.link?.name,
+        manifest.link?.document,
+        manifest.link?.vehiclePlate,
+        manifest.link?.trailerPlate,
+        manifest.link?.trailer2Plate,
+        manifest.link?.trailer3Plate,
+        ...(manifest.tripStops ?? []).flatMap((stop) => [
+          stop.destinationLabel,
+          stop.destCity,
+          stop.destState,
+          stop.destHub?.name,
+        ]),
+      ];
+      return normalizedSearch(searchable.filter(Boolean).join(' ')).includes(term);
+    })
+    .sort((left, right) => {
+      if (sort === 'route') return manifestRoute(left).localeCompare(manifestRoute(right), 'pt-BR');
+      if (sort === 'schedule') {
+        const leftDate = manifestSchedule(left, view);
+        const rightDate = manifestSchedule(right, view);
+        if (!leftDate && !rightDate) return 0;
+        if (!leftDate) return 1;
+        if (!rightDate) return -1;
+        return new Date(leftDate).getTime() - new Date(rightDate).getTime();
       }
+      return new Date(right.updatedAt ?? right.createdAt).getTime() - new Date(left.updatedAt ?? left.createdAt).getTime();
+    });
+}
 
-      onCreated();
-    } catch (e: any) {
-      setError(e.response?.data?.error || e.message || 'Erro ao criar manifesto');
-    } finally {
-      setSaving(false);
-    }
-  };
-
+const ManifestCard: React.FC<{
+  manifest: Manifest;
+  onOpen: () => void;
+  onReceiveStop?: (stopId: string) => void;
+  onReceiveTrip?: () => void;
+}> = ({ manifest, onOpen, onReceiveStop, onReceiveTrip }) => {
+  const tone = manifestStatusTone[manifest.status] ?? 'neutral';
+  const pendingStop = manifest.tripStops?.find((stop) => !stop.completedAt);
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end">
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-
-      {/* Sheet */}
-      <div className="relative bg-white dark:bg-slate-900 rounded-t-2xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-slate-700">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-            Criar Manifesto ({selectedOrders.length} pedido{selectedOrders.length !== 1 ? 's' : ''})
-          </h2>
-          <button type="button" onClick={onClose} className="text-slate-400 hover:text-slate-600">
-            <IconX />
-          </button>
+    <article className="rounded-2xl border border-tower-200 bg-white p-4 dark:border-tower-700 dark:bg-tower-900">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-tower-950 dark:text-white">
+            {manifest.driver?.name ?? manifest.link?.name ?? 'Responsável ainda não definido'}
+          </p>
+          <p className="mt-1 truncate text-xs text-tower-600 dark:text-tower-300">{manifestRoute(manifest)}</p>
         </div>
-
-        <form onSubmit={handleSubmit} className="p-4 space-y-4">
-          {error && (
-            <div className="p-3 bg-red-50 text-red-700 text-sm rounded-lg">{error}</div>
-          )}
-
-          {/* Orders summary */}
-          <div className="bg-slate-50 dark:bg-slate-800 rounded-lg p-3 space-y-1">
-            {selectedOrders.map((o) => (
-              <div key={o.id} className="text-xs text-slate-600 dark:text-slate-300">
-                NF {getOrderNf(o)} → {getOrderDestination(o)}
-              </div>
-            ))}
-          </div>
-
-          {/* Route */}
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Origem</label>
-              <input
-                type="text"
-                value={origin}
-                readOnly
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-slate-50"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 mb-1">Destino</label>
-              <input
-                type="text"
-                value={destination}
-                readOnly
-                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm bg-slate-50"
-              />
-            </div>
-          </div>
-
-          {/* Link */}
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Motorista (Link) *</label>
-            <select
-              value={linkId}
-              onChange={(e) => setLinkId(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
-              required
-            >
-              <option value="">Selecione o motorista</option>
-              {links.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name} — {l.vehiclePlate}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Vehicle Type */}
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Tipo de veículo *</label>
-            <select
-              value={vehicleTypeId}
-              onChange={(e) => setVehicleTypeId(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
-              required
-            >
-              <option value="">Selecione o veículo</option>
-              {vehicleTypes.map((vt) => (
-                <option key={vt.id} value={vt.id}>
-                  {vt.name} — {vt.maxWeight}kg / {vt.maxVolume}m³
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Scheduled date */}
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Data prevista de saída</label>
-            <input
-              type="date"
-              value={scheduledDate}
-              onChange={(e) => setScheduledDate(e.target.value)}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm"
-            />
-          </div>
-
-          {/* Notes */}
-          <div>
-            <label className="block text-xs font-medium text-slate-600 mb-1">Observações</label>
-            <textarea
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              rows={3}
-              className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm resize-none"
-              placeholder="Observações sobre o manifesto..."
-            />
-          </div>
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-lg disabled:opacity-50 transition-colors"
-          >
-            {saving ? 'Criando manifesto...' : 'Criar Manifesto'}
-          </button>
-        </form>
+        <span className={`shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold ${toneClasses[tone]}`}>
+          {manifestStatusLabels[manifest.status] ?? manifest.status}
+        </span>
       </div>
-    </div>
+
+      <dl className="mt-3 flex flex-wrap gap-x-5 gap-y-2 border-y border-tower-100 py-3 text-xs dark:border-tower-800">
+        <div>
+          <dt className="text-tower-500">Pedidos</dt>
+          <dd className="font-bold text-tower-800 dark:text-tower-100">{manifest.demands?.length ?? 0}</dd>
+        </div>
+        <div>
+          <dt className="text-tower-500">Paradas declaradas</dt>
+          <dd className="font-bold text-tower-800 dark:text-tower-100">{manifest.tripStops?.length ?? 0}</dd>
+        </div>
+        {manifest.plannedDepartureAt && (
+          <div>
+            <dt className="text-tower-500">Saída programada</dt>
+            <dd className="font-bold text-tower-800 dark:text-tower-100">
+              {new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(manifest.plannedDepartureAt))}
+            </dd>
+          </div>
+        )}
+      </dl>
+
+      {pendingStop && (
+        <p className="mt-3 text-xs text-tower-600 dark:text-tower-300">
+          Próximo ponto: {pendingStop.destHub?.name ?? pendingStop.destinationLabel ?? pendingStop.destCity ?? 'A conferir'}
+        </p>
+      )}
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="admin-focus min-h-11 flex-1 rounded-xl border border-tower-300 px-3 text-sm font-semibold text-tower-700 dark:border-tower-600 dark:text-tower-200"
+        >
+          Ver viagem
+        </button>
+        {pendingStop && onReceiveStop && (
+          <button type="button" onClick={() => onReceiveStop(pendingStop.id)} className="admin-focus min-h-11 flex-1 rounded-xl bg-brand-600 px-3 text-sm font-bold text-white">
+            Confirmar recebimento
+          </button>
+        )}
+        {!pendingStop && onReceiveTrip && (
+          <button type="button" onClick={onReceiveTrip} className="admin-focus min-h-11 flex-1 rounded-xl bg-brand-600 px-3 text-sm font-bold text-white">
+            Confirmar recebimento
+          </button>
+        )}
+      </div>
+    </article>
   );
 };
 
-// ── Main Component ─────────────────────────────────────────────────────────
-
 const HubHome: React.FC = () => {
-  const { user, logout } = useAuthStore();
-
-  const [tab, setTab] = useState<Tab>('inicio');
-  const [orders, setOrders] = useState<Order[]>([]);
-  const [manifestos, setManifestos] = useState<Manifest[]>([]);
-  const [links, setLinks] = useState<Link[]>([]);
-  const [vehicleTypes, setVehicleTypes] = useState<VehicleType[]>([]);
+  const { user } = useAuthStore();
+  const { setBucket } = useHubCargoStore();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const viewParam = searchParams.get('view');
+  const filterParam = searchParams.get('tripFilter');
+  const sortParam = searchParams.get('tripSort');
+  const tab: Tab = isTab(tabParam) ? tabParam : 'inicio';
+  const tripView: TripView = isTripView(viewParam) ? viewParam : 'drafts';
+  const tripFilter: TripFilter = isTripFilter(filterParam) ? filterParam : 'all';
+  const tripSort: TripSort = isTripSort(sortParam) ? sortParam : 'recent';
+  const tripSearch = searchParams.get('tripSearch') ?? '';
+  const requestedEditOrderId = parseHubOrderEditId(searchParams);
+  const [manifests, setManifests] = useState<Manifest[]>([]);
+  const [summary, setSummary] = useState<HubCargoSummary>(EMPTY_SUMMARY);
+  const [capabilities, setCapabilities] = useState<HubCargoCapabilities>(EMPTY_CAPABILITIES);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+  const [manualEntry, setManualEntry] = useState<{ open: boolean; initialCode?: string }>({ open: false });
+  const [visibleLimits, setVisibleLimits] = useState<Record<TripView, number>>({
+    drafts: TRIP_PAGE_SIZE,
+    outbound: TRIP_PAGE_SIZE,
+    inbound: TRIP_PAGE_SIZE,
+  });
+  const pagerRef = useRef<HTMLDivElement | null>(null);
+  const panelRefs = useRef<Partial<Record<TripView, HTMLElement | null>>>({});
+  const tabButtonRefs = useRef<Partial<Record<TripView, HTMLButtonElement | null>>>({});
+  const pagerScrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const [selectedOrderIds, setSelectedOrderIds] = useState<Set<string>>(new Set());
-  const [showModal, setShowModal] = useState(false);
+  const profileHubId = (user?.profile as { hub?: { hubId?: string } } | undefined)?.hub?.hubId;
+  const hubId = user?.hubId ?? profileHubId ?? null;
+
+  const updateQuery = useCallback((updates: Record<string, string | null>, replace = true) => {
+    setSearchParams((current) => {
+      const next = new URLSearchParams(current);
+      Object.entries(updates).forEach(([key, value]) => {
+        if (value == null || value === '') next.delete(key);
+        else next.set(key, value);
+      });
+      return next;
+    }, { replace });
+  }, [setSearchParams]);
+
+  const changeTab = useCallback((nextTab: Tab) => {
+    updateQuery({ tab: nextTab === 'inicio' ? null : nextTab });
+  }, [updateQuery]);
+
+  const changeTripView = useCallback((nextView: TripView, focusTab = false) => {
+    updateQuery({ tab: 'viagens', view: nextView === 'drafts' ? null : nextView });
+    if (focusTab) window.requestAnimationFrame(() => tabButtonRefs.current[nextView]?.focus());
+  }, [updateQuery]);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const [ordersRes, manifestsRes, linksRes, vtRes] = await Promise.all([
-        ordersApi.list({ limit: 200 }),
-        manifestsApi.list({}),
-        linksApi.list({ approvalStatus: 'APPROVED' }),
-        vehicleTypesApi.list(),
-      ]);
-
-      setOrders(extractArray(ordersRes));
-      setManifestos(extractArray(manifestsRes));
-      setLinks(extractArray(linksRes));
-      setVehicleTypes(extractArray(vtRes));
-    } catch (e: any) {
-      setError(e.response?.data?.error || e.message || 'Erro ao carregar dados');
-    } finally {
-      setLoading(false);
+    const [manifestResult, summaryResult] = await Promise.allSettled([
+      manifestsApi.list({}),
+      hubCargoApi.summary(hubId ?? undefined),
+    ]);
+    if (manifestResult.status === 'fulfilled') {
+      setManifests(extractArray(manifestResult.value));
+    } else {
+      setManifests([]);
+      setError((manifestResult.reason as any)?.response?.data?.error || 'Não foi possível carregar as viagens.');
     }
-  }, []);
+    if (summaryResult.status === 'fulfilled') {
+      setSummary(summaryResult.value.data);
+      setCapabilities(summaryResult.value.capabilities ?? EMPTY_CAPABILITIES);
+    } else {
+      setCapabilities(EMPTY_CAPABILITIES);
+      setError((summaryResult.reason as any)?.response?.data?.error || 'Não foi possível carregar a operação do Hub.');
+    }
+    setLoading(false);
+  }, [hubId]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
-  // Derived state
-  const manifestosAtivos = manifestos.filter((m) =>
-    ACTIVE_MANIFEST_STATUSES.includes(m.status)
+  const activeManifests = useMemo(
+    () => manifests.filter((manifest) => ACTIVE_MANIFEST_STATUSES.includes(manifest.status)),
+    [manifests],
+  );
+  const drafts = useMemo(
+    () => manifests.filter((manifest) => manifest.status === 'DRAFT' && manifest.hubId === hubId),
+    [hubId, manifests],
+  );
+  const outbound = useMemo(
+    () => activeManifests.filter((manifest) => manifest.hubId === hubId),
+    [activeManifests, hubId],
+  );
+  const inbound = useMemo(
+    () =>
+      activeManifests.filter(
+        (manifest) =>
+          manifest.hubId !== hubId &&
+          (manifest.destHubId === hubId ||
+            (manifest.tripStops ?? []).some((stop) => stop.destHubId === hubId && !stop.completedAt)),
+      ),
+    [activeManifests, hubId],
   );
 
-  const orderIdsInManifest = new Set(
-    manifestosAtivos.flatMap((m) => (m.demands ?? []).map((d) => d.id))
-  );
+  const tripsByView = useMemo<Record<TripView, Manifest[]>>(() => ({
+    drafts,
+    outbound,
+    inbound,
+  }), [drafts, inbound, outbound]);
 
-  const pedidosSemManifesto = orders.filter(
-    (o) => !orderIdsInManifest.has(o.demand?.id ?? o.id)
-  );
+  const filteredTripsByView = useMemo<Record<TripView, Manifest[]>>(() => ({
+    drafts: filterAndSortTrips(drafts, 'drafts', tripSearch, tripFilter, tripSort),
+    outbound: filterAndSortTrips(outbound, 'outbound', tripSearch, tripFilter, tripSort),
+    inbound: filterAndSortTrips(inbound, 'inbound', tripSearch, tripFilter, tripSort),
+  }), [drafts, inbound, outbound, tripFilter, tripSearch, tripSort]);
 
-  // Group orders without manifest by destination
-  const groupedByDestination = pedidosSemManifesto.reduce<Record<string, Order[]>>(
-    (acc, order) => {
-      const dest = getOrderDestination(order);
-      if (!acc[dest]) acc[dest] = [];
-      acc[dest].push(order);
-      return acc;
-    },
-    {}
-  );
+  useEffect(() => {
+    setVisibleLimits({
+      drafts: TRIP_PAGE_SIZE,
+      outbound: TRIP_PAGE_SIZE,
+      inbound: TRIP_PAGE_SIZE,
+    });
+  }, [tripFilter, tripSearch, tripSort]);
 
-  const selectedOrders = orders.filter((o) => selectedOrderIds.has(o.id));
+  useEffect(() => {
+    if (tab !== 'viagens' || loading) return;
+    const returnedScrollPositions = (
+      location.state as { tripScrollPositions?: Partial<Record<TripView, number>> } | null
+    )?.tripScrollPositions;
+    const pager = pagerRef.current;
+    const index = TRIP_VIEWS.findIndex((item) => item.key === tripView);
+    if (pager && index >= 0) {
+      pager.scrollTo({ left: pager.clientWidth * index, behavior: 'auto' });
+    }
 
-  const toggleOrder = (orderId: string) => {
-    setSelectedOrderIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(orderId)) {
-        next.delete(orderId);
-      } else {
-        next.add(orderId);
+    TRIP_VIEWS.forEach(({ key }) => {
+      const panel = panelRefs.current[key];
+      const saved = returnedScrollPositions?.[key]
+        ?? Number(window.sessionStorage.getItem(`${TRIP_SCROLL_KEY}:${key}`) ?? 0);
+      if (panel && saved > 0) panel.scrollTop = saved;
+    });
+  }, [loading, location.state, tab, tripView]);
+
+  useEffect(() => () => {
+    if (pagerScrollTimerRef.current) clearTimeout(pagerScrollTimerRef.current);
+  }, []);
+
+  const saveTripScrollPositions = useCallback((): Partial<Record<TripView, number>> => {
+    const positions: Partial<Record<TripView, number>> = {};
+    TRIP_VIEWS.forEach(({ key }) => {
+      const panel = panelRefs.current[key];
+      if (panel) {
+        positions[key] = panel.scrollTop;
+        window.sessionStorage.setItem(`${TRIP_SCROLL_KEY}:${key}`, String(panel.scrollTop));
       }
-      return next;
+    });
+    return positions;
+  }, []);
+
+  const currentReturnTo = `${location.pathname}${location.search}`;
+  const editOrderId = capabilities.canReceive ? requestedEditOrderId : null;
+  const entryContextOpen = manualEntry.open || Boolean(editOrderId);
+
+  useEffect(() => {
+    if (loading || !requestedEditOrderId || capabilities.canReceive) return;
+    setError('Você não tem permissão de Entrada para editar pedidos neste Hub.');
+    updateQuery({ mode: null, orderId: null });
+  }, [capabilities.canReceive, loading, requestedEditOrderId, updateQuery]);
+
+  useEffect(() => {
+    if (loading || tab !== 'pedidos' || entryContextOpen) return;
+    const state = (location.state ?? null) as HubNavigationState | null;
+    if (typeof state?.cargoScrollY !== 'number') return;
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: state.cargoScrollY, behavior: 'auto' });
+    });
+  }, [entryContextOpen, loading, location.state, tab]);
+
+  const openOrder = useCallback((orderId: string) => {
+    navigate(`/orders/${orderId}`, {
+      state: {
+        returnTo: currentReturnTo,
+        cargoScrollY: window.scrollY,
+      },
+    });
+  }, [currentReturnTo, navigate]);
+
+  // Pós-"Confirmar entrada física": pula "Ver pedido" → "Editar pedido" (2 cliques) e vai direto
+  // pra edição — o pedido acabou de nascer com origem/destino/pessoas pré-preenchidos da NF-e,
+  // só falta o humano conferir/completar o que a varredura não trouxe.
+  const editOrderAfterArrival = useCallback((orderId: string) => {
+    navigate(hubOrderEditPath(orderId), {
+      state: {
+        returnTo: currentReturnTo,
+        cargoScrollY: window.scrollY,
+      },
+    });
+  }, [currentReturnTo, navigate]);
+
+  const closeEntryContext = useCallback(() => {
+    setManualEntry({ open: false });
+    if (!editOrderId) return;
+
+    const state = (location.state ?? null) as HubNavigationState | null;
+    if (isSafeAppPath(state?.returnTo)) {
+      navigate(state.returnTo, {
+        replace: true,
+        state: state.returnState,
+      });
+      return;
+    }
+    updateQuery({ tab: 'pedidos', mode: null, orderId: null });
+  }, [editOrderId, location.state, navigate, updateQuery]);
+
+  const openManifest = useCallback((manifestId: string) => {
+    const tripScrollPositions = saveTripScrollPositions();
+    navigate(`/manifests/${manifestId}`, {
+      state: { returnTo: currentReturnTo, tripScrollPositions },
+    });
+  }, [currentReturnTo, navigate, saveTripScrollPositions]);
+
+  const goToCargo = (bucket: 'stock' | 'incoming' | 'awaiting' | 'triage') => {
+    setBucket(bucket);
+    changeTab('pedidos');
+  };
+
+  const createTrip = (orderIds: string[] = []) => {
+    const suffix = orderIds.length > 0 ? `?orders=${encodeURIComponent(orderIds.join(','))}` : '';
+    const tripScrollPositions = saveTripScrollPositions();
+    navigate(`/manifests/new${suffix}`, {
+      state: { returnTo: currentReturnTo, tripScrollPositions },
     });
   };
 
-  const handleManifestCreated = async () => {
-    setShowModal(false);
-    setSelectedOrderIds(new Set());
-    await load();
+  const scrollToTripView = (nextView: TripView, focusTab = false) => {
+    const pager = pagerRef.current;
+    const index = TRIP_VIEWS.findIndex((item) => item.key === nextView);
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (pager && index >= 0) {
+      pager.scrollTo({
+        left: pager.clientWidth * index,
+        behavior: reduceMotion ? 'auto' : 'smooth',
+      });
+    }
+    changeTripView(nextView, focusTab);
   };
 
-  // ── Nav items ──────────────────────────────────────────────────────────
+  const handlePagerScroll = () => {
+    if (pagerScrollTimerRef.current) clearTimeout(pagerScrollTimerRef.current);
+    pagerScrollTimerRef.current = setTimeout(() => {
+      const pager = pagerRef.current;
+      if (!pager?.clientWidth) return;
+      const index = Math.max(0, Math.min(TRIP_VIEWS.length - 1, Math.round(pager.scrollLeft / pager.clientWidth)));
+      const nextView = TRIP_VIEWS[index].key;
+      if (nextView !== tripView) changeTripView(nextView);
+    }, 100);
+  };
+
+  const handleTripTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, currentView: TripView) => {
+    const currentIndex = TRIP_VIEWS.findIndex((item) => item.key === currentView);
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      scrollToTripView(TRIP_VIEWS[(currentIndex + 1) % TRIP_VIEWS.length].key, true);
+    } else if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      scrollToTripView(TRIP_VIEWS[(currentIndex - 1 + TRIP_VIEWS.length) % TRIP_VIEWS.length].key, true);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      scrollToTripView(TRIP_VIEWS[0].key, true);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      scrollToTripView(TRIP_VIEWS[TRIP_VIEWS.length - 1].key, true);
+    }
+  };
+
+  const receiveStop = async (manifestId: string, stopId: string) => {
+    if (!window.confirm('Confirmar que esta carga chegou fisicamente ao seu Hub?')) return;
+    setError(null);
+    try {
+      await manifestsApi.completeStop(manifestId, stopId);
+      setSuccess('Recebimento da parada confirmado.');
+      await load();
+    } catch (cause: any) {
+      setError(cause.response?.data?.error || cause.message || 'Não foi possível confirmar o recebimento.');
+    }
+  };
+
+  const receiveManifest = async (manifestId: string) => {
+    if (!window.confirm('Confirmar que esta viagem chegou fisicamente ao seu Hub?')) return;
+    setError(null);
+    try {
+      await manifestsApi.complete(manifestId);
+      setSuccess('Recebimento da viagem confirmado.');
+      await load();
+    } catch (cause: any) {
+      setError(cause.response?.data?.error || cause.message || 'Não foi possível confirmar o recebimento.');
+    }
+  };
+
   const navItems: BottomNavItem[] = [
-    {
-      key: 'inicio',
-      label: 'Início',
-      icon: <IconHome />,
-      badge: pedidosSemManifesto.length,
-    },
-    {
-      key: 'entrada',
-      label: 'Entrada',
-      icon: <IconPlus />,
-    },
+    { key: 'inicio', label: 'Início', icon: <HubNavIconHome /> },
     {
       key: 'pedidos',
       label: 'Pedidos',
-      icon: <IconClipboard />,
+      icon: <HubNavIconOrders />,
+      badge: summary.awaiting.demands + summary.triage.documents || undefined,
     },
-    {
-      key: 'manifestos',
-      label: 'Manifestos',
-      icon: <IconTruck />,
-      badge: manifestosAtivos.length,
-    },
+    { key: 'viagens', label: 'Viagens', icon: <HubNavIconManifest />, badge: activeManifests.length || undefined },
   ];
 
-  // ── Render ─────────────────────────────────────────────────────────────
-
   return (
-    <div className="min-h-screen bg-slate-100 dark:bg-slate-950 pb-20">
-      {/* Header */}
-      <header className="bg-white dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 sticky top-0 z-30">
-        <div className="px-4 py-3 flex justify-between items-center">
-          <div>
-            <h1 className="text-lg font-bold text-slate-900 dark:text-white">TSM Hub</h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">{user?.email}</p>
-          </div>
-          <button
-            type="button"
-            onClick={logout}
-            className="text-sm text-slate-600 dark:text-slate-400 hover:text-red-600 dark:hover:text-red-400 font-medium"
-          >
-            Sair
-          </button>
-        </div>
-      </header>
+    <div className="min-h-screen bg-[var(--app-page-bg)] pb-24">
+      <main key={`${tab}-${entryContextOpen ? editOrderId ?? 'new' : 'list'}`} className="mobile-enter mx-auto max-w-6xl p-4">
+        {error && <div className="mb-4"><InlineNotice variant="error" message={error} onDismiss={() => setError(null)} /></div>}
+        {success && <div className="mb-4"><InlineNotice variant="success" message={success} onDismiss={() => setSuccess(null)} /></div>}
+        {loading && <div className="py-20 text-center text-sm text-tower-500">Carregando operação...</div>}
 
-      {/* Manifest CTA button — floats above BottomNav when orders are selected */}
-      {selectedOrderIds.size > 0 && (
-        <div className="fixed bottom-[72px] left-0 right-0 z-30 px-4 pb-2">
-          <button
-            type="button"
-            onClick={() => setShowModal(true)}
-            className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl shadow-lg text-sm transition-colors"
-          >
-            Manifesto ({selectedOrderIds.size})
-          </button>
-        </div>
-      )}
+        {!loading && tab === 'inicio' && (
+          <section className="space-y-6" aria-labelledby="home-title">
+            <header>
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-600 dark:text-brand-300">Cenário agora</p>
+              <h1 id="home-title" className="mt-1 text-2xl font-bold tracking-tight text-tower-950 dark:text-white">O que precisa da sua atenção</h1>
+            </header>
 
-      {/* Main content */}
-      <main className="p-4">
-        {/* Error state */}
-        {error && (
-          <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-400 rounded-lg text-sm flex items-center justify-between gap-3">
-            <span>{error}</span>
+            {/* Ponte para o TSM O.S.: fila por destino e conferência com divergência só existem lá. */}
             <button
               type="button"
-              onClick={load}
-              className="shrink-0 flex items-center gap-1 text-xs font-medium underline"
+              onClick={() => navigate('/hubs/viagens')}
+              className="admin-focus flex w-full items-center justify-between gap-3 rounded-2xl bg-brand-yellow-400 px-4 py-3 text-left text-brand-950"
             >
-              <IconRefresh /> Tentar novamente
+              <span>
+                <span className="block text-sm font-bold">Montar viagem pela fila de destino</span>
+                <span className="mt-0.5 block text-xs">Novo TSM O.S.: pedidos agrupados pelo próximo hub, prontos para consolidar</span>
+              </span>
+              <span aria-hidden className="text-lg font-bold">›</span>
             </button>
-          </div>
-        )}
 
-        {/* Loading spinner */}
-        {loading && (
-          <div className="flex flex-col items-center justify-center py-16 gap-3 text-slate-500">
-            <svg className="w-8 h-8 animate-spin" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4l3-3-3-3v4a8 8 0 00-8 8h4z" />
-            </svg>
-            <span className="text-sm">Carregando...</span>
-          </div>
-        )}
+            <div className="overflow-hidden rounded-2xl border border-tower-200 bg-white dark:border-tower-700 dark:bg-tower-900">
+              <button type="button" onClick={() => goToCargo('stock')} className="admin-focus flex min-h-[76px] w-full items-center justify-between gap-4 border-b border-tower-200 px-4 py-3 text-left hover:bg-tower-50 dark:border-tower-700 dark:hover:bg-tower-800">
+                <span>
+                  <span className="block text-sm font-bold text-tower-900 dark:text-tower-100">Estoque disponível</span>
+                  <span className="mt-0.5 block text-xs text-tower-500">{summary.stock.withoutActiveTrip} sem viagem ativa · {summary.stock.realWeightKg.toLocaleString('pt-BR')} kg</span>
+                </span>
+                <span className="text-2xl font-extrabold tabular-nums text-brand-700 dark:text-brand-300">{summary.stock.orders}</span>
+              </button>
+              <button type="button" onClick={() => goToCargo('incoming')} className="admin-focus flex min-h-[76px] w-full items-center justify-between gap-4 border-b border-tower-200 px-4 py-3 text-left hover:bg-tower-50 dark:border-tower-700 dark:hover:bg-tower-800">
+                <span>
+                  <span className="block text-sm font-bold text-tower-900 dark:text-tower-100">Cargas a caminho</span>
+                  <span className="mt-0.5 block text-xs text-tower-500">{summary.incoming.trips} {summary.incoming.trips === 1 ? 'viagem prevista' : 'viagens previstas'}</span>
+                </span>
+                <span className="text-2xl font-extrabold tabular-nums text-blue-700 dark:text-blue-300">{summary.incoming.orders}</span>
+              </button>
+              <button type="button" onClick={() => goToCargo('awaiting')} className="admin-focus flex min-h-[76px] w-full items-center justify-between gap-4 border-b border-tower-200 px-4 py-3 text-left hover:bg-tower-50 dark:border-tower-700 dark:hover:bg-tower-800">
+                <span>
+                  <span className="block text-sm font-bold text-tower-900 dark:text-tower-100">Aguardando entrada física</span>
+                  <span className="mt-0.5 block text-xs text-tower-500">Notas conhecidas que ainda não entraram no estoque</span>
+                </span>
+                <span className="text-2xl font-extrabold tabular-nums text-amber-700 dark:text-amber-300">{summary.awaiting.demands}</span>
+              </button>
+              <button type="button" onClick={() => goToCargo('triage')} className="admin-focus flex min-h-[76px] w-full items-center justify-between gap-4 px-4 py-3 text-left hover:bg-tower-50 dark:hover:bg-tower-800">
+                <span>
+                  <span className="block text-sm font-bold text-tower-900 dark:text-tower-100">Pendências fiscais</span>
+                  <span className="mt-0.5 block text-xs text-tower-500">Documentos que precisam ser preparados para entrada</span>
+                </span>
+                <span className="text-2xl font-extrabold tabular-nums text-rose-700 dark:text-rose-300">{summary.triage.documents}</span>
+              </button>
+            </div>
 
-        {!loading && (
-          <>
-            {/* ── Tab: início ─────────────────────────────────── */}
-            {tab === 'inicio' && (
-              <div className="space-y-4">
-                {/* Summary cards */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm border border-slate-200 dark:border-slate-700">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Para manifesto</p>
-                    <p className="text-3xl font-bold text-indigo-600 dark:text-indigo-400 mt-1">
-                      {pedidosSemManifesto.length}
-                    </p>
-                    <p className="text-xs text-slate-400 mt-1">pedidos</p>
-                  </div>
-                  <div className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm border border-slate-200 dark:border-slate-700">
-                    <p className="text-xs text-slate-500 dark:text-slate-400">Em andamento</p>
-                    <p className="text-3xl font-bold text-amber-600 dark:text-amber-400 mt-1">
-                      {manifestosAtivos.length}
-                    </p>
-                    <p className="text-xs text-slate-400 mt-1">manifestos</p>
-                  </div>
+            <div>
+              <div className="mb-3 flex items-end justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-bold text-tower-900 dark:text-tower-100">Próximas viagens</h2>
+                  <p className="text-xs text-tower-500">Saídas e chegadas que movimentam este Hub.</p>
                 </div>
-
-                {/* Grouped orders */}
-                {pedidosSemManifesto.length === 0 ? (
-                  <div className="bg-white dark:bg-slate-800 rounded-xl p-6 text-center text-slate-500 dark:text-slate-400 text-sm border border-slate-200 dark:border-slate-700">
-                    Nenhum pedido aguardando manifesto.
-                  </div>
-                ) : (
-                  <>
-                    <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                      Pedidos por destino
-                    </h2>
-                    {(Object.entries(groupedByDestination) as [string, Order[]][]).map(([dest, destOrders]) => (
-                      <div
-                        key={dest}
-                        className="bg-white dark:bg-slate-800 rounded-xl shadow-sm border border-slate-200 dark:border-slate-700 overflow-hidden"
-                      >
-                        {/* Group header */}
-                        <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-700/50 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
-                          <span className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-                            {dest}
-                          </span>
-                          <span className="text-xs text-slate-500">
-                            {destOrders.length} pedido{destOrders.length !== 1 ? 's' : ''}
-                          </span>
-                        </div>
-
-                        {/* Orders in group */}
-                        <div className="divide-y divide-slate-100 dark:divide-slate-700">
-                          {destOrders.map((order) => (
-                            <label
-                              key={order.id}
-                              className="flex items-start gap-3 px-4 py-3 cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={selectedOrderIds.has(order.id)}
-                                onChange={() => toggleOrder(order.id)}
-                                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600"
-                              />
-                              <div className="flex-1 min-w-0">
-                                <p className="text-sm font-medium text-slate-900 dark:text-white">
-                                  NF {getOrderNf(order)}
-                                </p>
-                                {order.demand?.commodity && (
-                                  <p className="text-xs text-slate-500 truncate">
-                                    {order.demand.commodity}
-                                  </p>
-                                )}
-                                {order.demand?.weight && (
-                                  <p className="text-xs text-slate-400">
-                                    {order.demand.weight} kg
-                                  </p>
-                                )}
-                              </div>
-                              <span
-                                className={`shrink-0 text-xs font-medium px-2 py-0.5 rounded-full ${
-                                  STATUS_COLOR[order.status] ?? 'bg-slate-100 text-slate-600'
-                                }`}
-                              >
-                                {STATUS_LABEL[order.status] ?? order.status}
-                              </span>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </>
-                )}
+                <button type="button" onClick={() => changeTab('viagens')} className="admin-focus min-h-11 rounded-xl px-2 text-sm font-semibold text-brand-700 dark:text-brand-300">Ver todas</button>
               </div>
-            )}
+              {activeManifests.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-tower-300 p-6 text-center dark:border-tower-600">
+                  <p className="text-sm font-semibold text-tower-700 dark:text-tower-200">Nenhuma viagem ativa agora.</p>
+                  <button type="button" onClick={() => createTrip()} className="admin-focus mt-3 min-h-11 rounded-xl bg-brand-600 px-4 text-sm font-bold text-white">Criar viagem</button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {activeManifests.slice(0, 3).map((manifest) => (
+                    <ManifestCard key={manifest.id} manifest={manifest} onOpen={() => openManifest(manifest.id)} />
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
-            {/* ── Tab: entrada ────────────────────────────────── */}
-            {tab === 'entrada' && <EntradaTab />}
+        {!loading && tab === 'pedidos' && !entryContextOpen && (
+          <HubOrdersWorkspace
+            hubId={hubId}
+            onOpenOrder={openOrder}
+            onEditOrderAfterArrival={editOrderAfterArrival}
+            onOpenTrip={openManifest}
+            onCreateTrip={createTrip}
+            onOpenManualEntry={(initialCode) => setManualEntry({ open: true, initialCode })}
+            onSummaryChanged={setSummary}
+          />
+        )}
 
-            {/* ── Tab: pedidos ─────────────────────────────────── */}
-            {tab === 'pedidos' && (
-              <div className="space-y-3">
-                <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                  Todos os pedidos ({orders.length})
-                </h2>
-                {orders.length === 0 ? (
-                  <div className="bg-white dark:bg-slate-800 rounded-xl p-6 text-center text-slate-500 text-sm border border-slate-200 dark:border-slate-700">
-                    Nenhum pedido encontrado.
-                  </div>
-                ) : (
-                  orders.map((order) => (
-                    <div
-                      key={order.id}
-                      className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm border border-slate-200 dark:border-slate-700"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-900 dark:text-white text-sm">
-                            NF {getOrderNf(order)}
-                          </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            {order.demand?.origin ?? '—'} → {getOrderDestination(order)}
-                          </p>
-                          {order.demand?.commodity && (
-                            <p className="text-xs text-slate-400 mt-0.5 truncate">
-                              {order.demand.commodity}
-                            </p>
-                          )}
-                        </div>
-                        <span
-                          className={`shrink-0 text-xs font-medium px-2 py-1 rounded-full ${
-                            STATUS_COLOR[order.status] ?? 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {STATUS_LABEL[order.status] ?? order.status}
-                        </span>
-                      </div>
-                      {(order.demand?.weight || order.demand?.volume) && (
-                        <p className="text-xs text-slate-400 mt-2">
-                          {order.demand.weight ? `${order.demand.weight} kg` : ''}
-                          {order.demand.weight && order.demand.volume ? ' · ' : ''}
-                          {order.demand.volume ? `${order.demand.volume} m³` : ''}
-                        </p>
-                      )}
-                    </div>
-                  ))
-                )}
+        {!loading && tab === 'pedidos' && entryContextOpen && (
+          <EntradaTab
+            mobileWizard
+            startCreating={manualEntry.open}
+            initialOrderId={editOrderId ?? undefined}
+            initialNfeCode={manualEntry.initialCode}
+            onCancelContext={closeEntryContext}
+            onCreated={() => setSuccess('Pedido-base criado. Continue nesta tela para completar os dados da carga.')}
+          />
+        )}
+
+        {!loading && tab === 'viagens' && (
+          <section className="space-y-4 pb-20" aria-labelledby="trips-title">
+            <header className="flex items-end justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.12em] text-brand-600 dark:text-brand-300">Programação</p>
+                <h1 id="trips-title" className="mt-1 text-2xl font-bold tracking-tight text-tower-950 dark:text-white">Viagens</h1>
+                <p className="mt-1 text-sm text-tower-500">Acompanhe cada movimento sem perder o contexto.</p>
               </div>
-            )}
+              <button type="button" onClick={() => createTrip()} className="admin-focus hidden min-h-11 rounded-xl bg-brand-600 px-4 text-sm font-bold text-white sm:block">+ Nova viagem</button>
+            </header>
 
-            {/* ── Tab: manifestos ──────────────────────────────── */}
-            {tab === 'manifestos' && (
-              <div className="space-y-3">
-                <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-                  Manifestos ativos ({manifestosAtivos.length})
-                </h2>
-                {manifestosAtivos.length === 0 ? (
-                  <div className="bg-white dark:bg-slate-800 rounded-xl p-6 text-center text-slate-500 text-sm border border-slate-200 dark:border-slate-700">
-                    Nenhum manifesto ativo no momento.
-                  </div>
-                ) : (
-                  manifestosAtivos.map((m) => (
-                    <div
-                      key={m.id}
-                      className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm border border-slate-200 dark:border-slate-700"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-900 dark:text-white text-sm">
-                            {m.link?.name ?? 'Sem motorista'}
-                          </p>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            {m.origin} → {m.destination}
-                          </p>
-                          <p className="text-xs text-slate-400 mt-0.5">
-                            {m.demands?.length ?? 0} pedido{(m.demands?.length ?? 0) !== 1 ? 's' : ''}
-                            {m.vehicleType ? ` · ${m.vehicleType.name}` : ''}
-                          </p>
-                        </div>
-                        <span
-                          className={`shrink-0 text-xs font-medium px-2 py-1 rounded-full ${
-                            MANIFEST_STATUS_COLOR[m.status] ?? 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {MANIFEST_STATUS_LABEL[m.status] ?? m.status}
-                        </span>
-                      </div>
-                      <div className="mt-2 flex gap-2 text-xs text-slate-400">
-                        <span>{m.totalWeight} kg</span>
-                        <span>·</span>
-                        <span>{m.totalVolume} m³</span>
-                      </div>
-                    </div>
-                  ))
-                )}
+            <div
+              role="tablist"
+              aria-label="Situação das viagens"
+              className="grid grid-cols-3 rounded-2xl border border-tower-200 bg-tower-100/80 p-1 dark:border-tower-700 dark:bg-tower-900"
+            >
+              {TRIP_VIEWS.map((item) => {
+                const active = tripView === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    ref={(element) => { tabButtonRefs.current[item.key] = element; }}
+                    id={`trip-tab-${item.key}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    aria-controls={`trip-panel-${item.key}`}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => scrollToTripView(item.key)}
+                    onKeyDown={(event) => handleTripTabKeyDown(event, item.key)}
+                    className={`admin-focus relative min-h-12 rounded-xl px-2 text-xs font-bold transition-[background-color,color,box-shadow] sm:text-sm ${
+                      active
+                        ? 'bg-white text-brand-700 shadow-sm dark:bg-tower-800 dark:text-brand-300'
+                        : 'text-tower-500 hover:text-tower-800 dark:text-tower-400 dark:hover:text-tower-100'
+                    }`}
+                  >
+                    <span className="sm:hidden">{item.mobileLabel}</span>
+                    <span className="hidden sm:inline">{item.label}</span>
+                    <span className={`ml-1.5 inline-flex min-w-5 justify-center rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
+                      active
+                        ? 'bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-200'
+                        : 'bg-tower-200/80 text-tower-600 dark:bg-tower-700 dark:text-tower-300'
+                    }`}>
+                      {tripsByView[item.key].length > 99 ? '99+' : tripsByView[item.key].length}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-                {/* All manifests section */}
-                {manifestos.filter((m) => !ACTIVE_MANIFEST_STATUSES.includes(m.status)).length >
-                  0 && (
-                  <>
-                    <h2 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider pt-2">
-                      Histórico
-                    </h2>
-                    {manifestos
-                      .filter((m) => !ACTIVE_MANIFEST_STATUSES.includes(m.status))
-                      .map((m) => (
-                        <div
-                          key={m.id}
-                          className="bg-white dark:bg-slate-800 rounded-xl p-4 shadow-sm border border-slate-200 dark:border-slate-700 opacity-70"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <p className="font-medium text-slate-700 dark:text-slate-300 text-sm">
-                                {m.link?.name ?? 'Sem motorista'}
-                              </p>
-                              <p className="text-xs text-slate-500 mt-0.5">
-                                {m.origin} → {m.destination}
-                              </p>
-                            </div>
-                            <span
-                              className={`shrink-0 text-xs font-medium px-2 py-1 rounded-full ${
-                                MANIFEST_STATUS_COLOR[m.status] ?? 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {MANIFEST_STATUS_LABEL[m.status] ?? m.status}
-                            </span>
-                          </div>
-                        </div>
-                      ))}
-                  </>
-                )}
+            <div className="space-y-3 rounded-2xl border border-tower-200 bg-white p-3 dark:border-tower-700 dark:bg-tower-900">
+              <div className="flex gap-2">
+                <label className="relative min-w-0 flex-1">
+                  <span className="sr-only">Buscar viagens</span>
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-tower-400">
+                    <circle cx="11" cy="11" r="7" />
+                    <path d="m20 20-3.5-3.5" />
+                  </svg>
+                  <input
+                    type="search"
+                    value={tripSearch}
+                    onChange={(event) => updateQuery({ tripSearch: event.target.value || null })}
+                    placeholder="Buscar rota, motorista ou placa"
+                    className="admin-focus min-h-11 w-full rounded-xl border border-tower-200 bg-tower-50 py-2 pl-9 pr-3 text-sm text-tower-900 placeholder:text-tower-400 dark:border-tower-700 dark:bg-tower-950 dark:text-tower-100"
+                  />
+                </label>
+                <label>
+                  <span className="sr-only">Ordenar viagens</span>
+                  <select
+                    value={tripSort}
+                    onChange={(event) => updateQuery({ tripSort: event.target.value === 'recent' ? null : event.target.value })}
+                    className="admin-focus min-h-11 max-w-[8.75rem] rounded-xl border border-tower-200 bg-tower-50 px-2 text-xs font-semibold text-tower-700 dark:border-tower-700 dark:bg-tower-950 dark:text-tower-200 sm:max-w-none sm:text-sm"
+                  >
+                    <option value="recent">Mais recentes</option>
+                    <option value="schedule">Por programação</option>
+                    <option value="route">Por percurso</option>
+                  </select>
+                </label>
               </div>
-            )}
-          </>
+
+              <div className="flex gap-2 overflow-x-auto pb-0.5 no-scrollbar" aria-label="Filtros rápidos">
+                {([
+                  ['all', 'Todas'],
+                  ['today', 'Programadas hoje'],
+                  ['unassigned', 'Sem motorista'],
+                ] as Array<[TripFilter, string]>).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={tripFilter === key}
+                    onClick={() => updateQuery({ tripFilter: key === 'all' ? null : key })}
+                    className={`admin-focus min-h-9 shrink-0 rounded-full border px-3 text-xs font-semibold ${
+                      tripFilter === key
+                        ? 'border-brand-600 bg-brand-50 text-brand-700 dark:border-brand-400 dark:bg-brand-950 dark:text-brand-200'
+                        : 'border-tower-200 text-tower-600 hover:border-tower-300 dark:border-tower-700 dark:text-tower-300'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div
+              ref={pagerRef}
+              onScroll={handlePagerScroll}
+              className="no-scrollbar flex h-[calc(100dvh-20rem)] min-h-80 snap-x snap-mandatory overflow-x-auto overflow-y-hidden"
+            >
+              {TRIP_VIEWS.map((item) => {
+                const filtered = filteredTripsByView[item.key];
+                const visible = filtered.slice(0, visibleLimits[item.key]);
+                return (
+                  <section
+                    key={item.key}
+                    ref={(element) => { panelRefs.current[item.key] = element; }}
+                    id={`trip-panel-${item.key}`}
+                    role="tabpanel"
+                    aria-labelledby={`trip-tab-${item.key}`}
+                    aria-hidden={tripView !== item.key}
+                    inert={tripView !== item.key}
+                    tabIndex={tripView === item.key ? 0 : -1}
+                    onScroll={(event) => {
+                      window.sessionStorage.setItem(`${TRIP_SCROLL_KEY}:${item.key}`, String(event.currentTarget.scrollTop));
+                    }}
+                    className="h-full w-full shrink-0 snap-start snap-always overflow-y-auto overscroll-y-contain px-0.5 pb-28 pt-1"
+                  >
+                    <TripGroup
+                      empty={
+                        item.key === 'drafts'
+                          ? 'Nenhuma viagem em preparação.'
+                          : item.key === 'outbound'
+                            ? 'Nenhuma saída ativa.'
+                            : 'Nenhuma viagem a caminho.'
+                      }
+                      filtered={visible}
+                      filteredTotal={filtered.length}
+                      categoryTotal={tripsByView[item.key].length}
+                      onOpen={openManifest}
+                      onLoadMore={
+                        visible.length < filtered.length
+                          ? () => setVisibleLimits((current) => ({
+                            ...current,
+                            [item.key]: current[item.key] + TRIP_PAGE_SIZE,
+                          }))
+                          : undefined
+                      }
+                      render={item.key === 'inbound' ? (manifest) => {
+                        const pendingStop = manifest.tripStops?.find((stop) => stop.destHubId === hubId && !stop.completedAt);
+                        const legacyArrival = (!manifest.tripStops || manifest.tripStops.length === 0) && manifest.status === 'IN_PROGRESS';
+                        return (
+                          <ManifestCard
+                            key={manifest.id}
+                            manifest={manifest}
+                            onOpen={() => openManifest(manifest.id)}
+                            onReceiveStop={pendingStop ? (stopId) => void receiveStop(manifest.id, stopId) : undefined}
+                            onReceiveTrip={legacyArrival ? () => void receiveManifest(manifest.id) : undefined}
+                          />
+                        );
+                      } : undefined}
+                    />
+                  </section>
+                );
+              })}
+            </div>
+
+            <button type="button" onClick={() => createTrip()} className="admin-focus fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-4 right-4 z-30 min-h-12 rounded-xl bg-brand-600 text-sm font-bold text-white shadow-xl sm:hidden">
+              + Nova viagem
+            </button>
+          </section>
         )}
       </main>
 
-      {/* Manifest creation modal */}
-      {showModal && (
-        <ManifestModal
-          selectedOrders={selectedOrders}
-          links={links}
-          vehicleTypes={vehicleTypes}
-          onClose={() => setShowModal(false)}
-          onCreated={handleManifestCreated}
-        />
-      )}
-
-      {/* Bottom nav */}
-      <BottomNav items={navItems} active={tab} onChange={(key) => setTab(key as Tab)} />
+      <BottomNav items={navItems} active={tab} onChange={(key) => {
+        setManualEntry({ open: false });
+        updateQuery({
+          tab: key === 'inicio' ? null : key,
+          mode: null,
+          orderId: null,
+        });
+      }} />
     </div>
   );
 };
+
+const TripGroup: React.FC<{
+  empty: string;
+  filtered: Manifest[];
+  filteredTotal: number;
+  categoryTotal: number;
+  onOpen: (manifestId: string) => void;
+  onLoadMore?: () => void;
+  render?: (manifest: Manifest) => React.ReactNode;
+}> = ({ empty, filtered, filteredTotal, categoryTotal, onOpen, onLoadMore, render }) => (
+  <div>
+    <p className="mb-3 text-xs font-medium text-tower-500" aria-live="polite">
+      {filteredTotal === categoryTotal
+        ? `${categoryTotal} ${categoryTotal === 1 ? 'viagem' : 'viagens'}`
+        : `${filteredTotal} de ${categoryTotal} viagens`}
+    </p>
+    {filtered.length === 0 ? (
+      <div className="rounded-2xl border border-dashed border-tower-300 p-7 text-center dark:border-tower-600">
+        <p className="text-sm font-semibold text-tower-700 dark:text-tower-200">
+          {categoryTotal === 0 ? empty : 'Nenhuma viagem corresponde aos filtros.'}
+        </p>
+        {categoryTotal > 0 && <p className="mt-1 text-xs text-tower-500">Ajuste a busca ou os filtros rápidos.</p>}
+      </div>
+    ) : (
+      <div className="space-y-3">
+        {filtered.map((manifest) => render?.(manifest) ?? (
+          <ManifestCard key={manifest.id} manifest={manifest} onOpen={() => onOpen(manifest.id)} />
+        ))}
+        {onLoadMore && (
+          <button
+            type="button"
+            onClick={onLoadMore}
+            className="admin-focus min-h-11 w-full rounded-xl border border-tower-300 bg-white px-4 text-sm font-bold text-tower-700 hover:bg-tower-50 dark:border-tower-600 dark:bg-tower-900 dark:text-tower-200 dark:hover:bg-tower-800"
+          >
+            Carregar mais viagens
+          </button>
+        )}
+      </div>
+    )}
+  </div>
+);
 
 export default HubHome;

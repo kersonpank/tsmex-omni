@@ -2,10 +2,33 @@ import React, { useState } from 'react';
 import { maskCNPJOrCPF, digitsOnly, isCNPJ } from '../../lib/formatters';
 import { cnpjApi } from '../../lib/api';
 
+export interface DocumentImportData {
+  legalName?: string;
+  tradeName?: string;
+  address?: {
+    street?: string;
+    number?: string;
+    complement?: string;
+    neighborhood?: string;
+    city?: string;
+    state?: string;
+    zipCode?: string;
+    cityIbgeCode?: string;
+  };
+  situation?: string;
+  situationDate?: string;
+  stateRegistration?: string;
+  stateRegistrationLookup?: 'found' | 'not_found' | 'not_requested' | 'unavailable';
+  /** Situação da IE (Ativo/Inativo/Baixado) — só vem quando a fonte foi o Sintegra. */
+  stateRegistrationStatus?: string;
+}
+
 interface DocumentInputProps {
   value: string;
   onChange: (value: string) => void;
-  onImport?: (data: { legalName?: string; tradeName?: string; address?: any }) => void;
+  onImport?: (data: DocumentImportData) => void;
+  /** Chamado quando a consulta de importação falha — o pai decide como exibir. */
+  onImportError?: (message: string) => void;
   /** Se informado, limita formato. CPF = 11 dígitos (sem import). CNPJ = 14 com import. */
   documentType?: 'CPF' | 'CNPJ';
   placeholder?: string;
@@ -19,6 +42,7 @@ export const DocumentInput: React.FC<DocumentInputProps> = ({
   value,
   onChange,
   onImport,
+  onImportError,
   documentType,
   placeholder = 'CPF ou CNPJ',
   label,
@@ -32,10 +56,6 @@ export const DocumentInput: React.FC<DocumentInputProps> = ({
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const v = e.target.value;
     let d = digitsOnly(v).slice(0, maxLen);
-    // CNPJ: preencher com zeros à esquerda se 12 ou 13 dígitos
-    if (maxLen === 14 && d.length >= 12 && d.length <= 13) {
-      d = d.padStart(14, '0');
-    }
     onChange(d);
   };
 
@@ -47,8 +67,14 @@ export const DocumentInput: React.FC<DocumentInputProps> = ({
       const res = await cnpjApi.consult(doc);
       const data = (res as any)?.data ?? res;
       onImport?.(data);
-    } catch {
-      // Erro tratado pelo pai se necessário
+    } catch (error: any) {
+      const status = error?.response?.status;
+      const message = status === 404
+        ? 'CNPJ não encontrado.'
+        : status === 429
+          ? 'Muitas consultas seguidas, tente novamente em instantes.'
+          : 'Não foi possível importar os dados deste CNPJ agora.';
+      onImportError?.(message);
     } finally {
       setImportLoading(false);
     }
@@ -59,7 +85,7 @@ export const DocumentInput: React.FC<DocumentInputProps> = ({
   return (
     <div className="space-y-1">
       {label && (
-        <label className="block text-sm font-medium text-slate-600 dark:text-slate-300 mb-1">{label}</label>
+        <label className="block text-sm font-medium text-tower-600 dark:text-tower-300 mb-1">{label}</label>
       )}
       <div className="flex gap-2 items-start">
         <input
@@ -69,14 +95,14 @@ export const DocumentInput: React.FC<DocumentInputProps> = ({
           onChange={handleChange}
           placeholder={placeholder}
           disabled={disabled}
-          className={className || 'w-full p-3 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl flex-1 text-slate-900 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500'}
+          className={className || 'w-full p-3 bg-tower-50 dark:bg-tower-700 border border-tower-200 dark:border-tower-600 rounded-xl flex-1 text-tower-900 dark:text-tower-100 placeholder-tower-400 dark:placeholder-tower-500'}
         />
         {canImport && (
           <button
             type="button"
             onClick={handleImport}
             disabled={importLoading}
-            className="px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 whitespace-nowrap"
+            className="px-4 py-2 bg-brand-600 text-white text-sm font-medium rounded-lg hover:bg-brand-700 disabled:opacity-50 whitespace-nowrap"
           >
             {importLoading ? 'Consultando...' : 'Importar'}
           </button>

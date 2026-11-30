@@ -1,20 +1,17 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { signSessionToken } from '../lib/sessionToken.js';
+import { newPasswordSchema } from '../lib/passwordPolicy.js';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import prisma from '../lib/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { authenticate, AuthRequest } from '../middleware/auth.js';
 import { getParamId } from '../lib/routeUtils.js';
 import { consultCNPJ } from '../services/cnpjService.js';
+import { fetchBrasilApiCnpj } from '../services/intake/publicCnpjParty.js';
+import { resolveIbgeCode } from '../services/acbr/acbrIbge.js';
 
 // Generate JWT token helper
-function generateToken(userId: string): string {
-    const secret = process.env.JWT_SECRET;
-    if (!secret) throw new AppError('JWT secret not configured', 500);
-    const expiresIn = process.env.JWT_EXPIRES_IN || '7d';
-    return jwt.sign({ userId }, secret, { expiresIn } as jwt.SignOptions);
-}
 
 const router = Router();
 
@@ -37,6 +34,7 @@ const onboardingSchema = z.object({
         address: z.string().optional().transform(val => val?.trim() || undefined),
         city: z.string().optional().transform(val => val?.trim() || undefined),
         state: z.string().optional().transform(val => val?.trim()?.toUpperCase() || undefined),
+        cityIbgeCode: z.string().optional().nullable(),
     }),
     
     // Contacts
@@ -52,7 +50,7 @@ const onboardingSchema = z.object({
     // Admin user
     adminUser: z.object({
         email: z.string().email('Invalid email'),
-        password: z.string().min(6, 'Password must be at least 6 characters'),
+        password: newPasswordSchema,
         name: z.string().min(1, 'User name is required'),
     }),
     
@@ -64,6 +62,7 @@ const onboardingSchema = z.object({
         address: z.string().optional().transform(val => val?.trim() || undefined),
         city: z.string().optional().transform(val => val?.trim() || undefined),
         state: z.string().optional().transform(val => val?.trim()?.toUpperCase() || undefined),
+        cityIbgeCode: z.string().optional().nullable(),
     })).optional(),
 });
 
@@ -74,12 +73,13 @@ const addCompanySchema = z.object({
     address: z.string().optional(),
     city: z.string().optional(),
     state: z.string().optional(),
+    cityIbgeCode: z.string().optional().nullable(),
     isPrimary: z.boolean().default(false),
 });
 
 const addUserSchema = z.object({
     email: z.string().email('Invalid email'),
-    password: z.string().min(6, 'Password must be at least 6 characters'),
+    password: newPasswordSchema,
     name: z.string().min(1, 'User name is required'),
     cpf: z.string().optional().transform(v => v ? normalizeDocument(v) : undefined),
     accountCompanyId: z.string().uuid().optional(),
@@ -157,6 +157,32 @@ router.get('/check-email', async (req, res: Response, next: NextFunction) => {
 router.post('/onboarding', async (req, res: Response, next: NextFunction) => {
     try {
         const data = onboardingSchema.parse(req.body);
+
+        // Resolve IBGE code for primary company
+        if (data.primaryCompany.city && data.primaryCompany.state) {
+            const resolved = await resolveIbgeCode(data.primaryCompany.city, data.primaryCompany.state);
+            if (resolved) {
+                data.primaryCompany.city = resolved.name;
+                data.primaryCompany.cityIbgeCode = resolved.ibgeCode;
+            } else {
+                throw new AppError(`Cidade "${data.primaryCompany.city} - ${data.primaryCompany.state}" não encontrada no cadastro nacional.`, 400);
+            }
+        }
+
+        // Resolve IBGE code for additional companies
+        if (data.additionalCompanies) {
+            for (const company of data.additionalCompanies) {
+                if (company.city && company.state) {
+                    const resolved = await resolveIbgeCode(company.city, company.state);
+                    if (resolved) {
+                        company.city = resolved.name;
+                        company.cityIbgeCode = resolved.ibgeCode;
+                    } else {
+                        throw new AppError(`Cidade "${company.city} - ${company.state}" não encontrada no cadastro nacional.`, 400);
+                    }
+                }
+            }
+        }
         
         // Validate CNPJ uniqueness (compare normalized)
         const allCnpjsNorm = [
@@ -205,6 +231,7 @@ router.post('/onboarding', async (req, res: Response, next: NextFunction) => {
                     address: data.primaryCompany.address,
                     city: data.primaryCompany.city,
                     state: data.primaryCompany.state,
+                    cityIbgeCode: data.primaryCompany.cityIbgeCode,
                     isPrimary: true,
                 }
             });
@@ -222,6 +249,7 @@ router.post('/onboarding', async (req, res: Response, next: NextFunction) => {
                             address: company.address,
                             city: company.city,
                             state: company.state,
+                            cityIbgeCode: company.cityIbgeCode,
                             isPrimary: false,
                         }
                     });
@@ -302,7 +330,7 @@ router.post('/onboarding', async (req, res: Response, next: NextFunction) => {
         });
         
         // Generate token for immediate login
-        const token = generateToken(result.user.id);
+        const token = signSessionToken(result.user);
         
         res.status(201).json({
             success: true,
@@ -345,6 +373,8 @@ router.get('/me', authenticate, async (req: AuthRequest, res: Response, next: Ne
                     orderBy: { isPrimary: 'desc' }
                 },
                 users: {
+                    // Nunca devolver o hash da senha dos usuários da conta.
+                    omit: { password: true },
                     include: {
                         client: {
                             select: {
@@ -425,10 +455,20 @@ router.post('/me/companies', authenticate, async (req: AuthRequest, res: Respons
             });
         }
         
+        if (data.city && data.state) {
+            const resolved = await resolveIbgeCode(data.city, data.state);
+            if (resolved) {
+                data.city = resolved.name;
+                (data as any).cityIbgeCode = resolved.ibgeCode;
+            } else {
+                throw new AppError(`Cidade "${data.city} - ${data.state}" não encontrada no cadastro nacional.`, 400);
+            }
+        }
+
         const company = await prisma.accountCompany.create({
             data: {
                 accountId,
-                ...data,
+                ...(data as any),
             }
         });
         
@@ -458,6 +498,20 @@ router.patch('/me/companies/:id', authenticate, async (req: AuthRequest, res: Re
         
         if (!company) {
             throw new AppError('Company not found', 404);
+        }
+
+        if (data.city !== undefined || data.state !== undefined) {
+            const nextCity = data.city !== undefined ? data.city : company.city;
+            const nextState = data.state !== undefined ? data.state : company.state;
+            if (nextCity && nextState) {
+                const resolved = await resolveIbgeCode(nextCity, nextState);
+                if (resolved) {
+                    data.city = resolved.name;
+                    (data as any).cityIbgeCode = resolved.ibgeCode;
+                } else {
+                    throw new AppError(`Cidade "${nextCity} - ${nextState}" não encontrada no cadastro nacional.`, 400);
+                }
+            }
         }
         
         // If marking as primary, unset other primaries
@@ -920,13 +974,21 @@ router.get('/me/stats', authenticate, async (req: AuthRequest, res: Response, ne
                 createdAt: true,
             }
         });
+
+        // Get orders stats
+        const orders = await prisma.order.findMany({
+            where: { demand: { clientId: { in: clientIds } } },
+            select: {
+                status: true,
+            }
+        });
         
         const stats = {
             totalDemands: demands.length,
             pending: demands.filter(d => d.status === 'PENDING').length,
             quoted: demands.filter(d => d.status === 'QUOTED').length,
-            inTransit: demands.filter(d => d.status === 'IN_TRANSIT').length,
-            delivered: demands.filter(d => d.status === 'DELIVERED').length,
+            inTransit: orders.filter(o => o.status === 'IN_TRANSIT').length,
+            delivered: orders.filter(o => o.status === 'DELIVERED').length,
             totalValue: demands
                 .filter(d => d.quotedPrice)
                 .reduce((sum, d) => sum + (d.quotedPrice || 0), 0),
@@ -952,6 +1014,33 @@ router.get('/me/stats', authenticate, async (req: AuthRequest, res: Response, ne
 
 // ==================== CNPJ CONSULTATION ====================
 
+/**
+ * ReceitaWS (+ Sintegra) primeiro; se a fonte gratuita estiver fora (limite de 3/min, 400/5xx),
+ * usa a BrasilAPI para não travar o cadastro. A IE fica como "unavailable" nesse caso.
+ */
+async function consultCnpjWithFallback(cnpj: string, sintegraToken?: string): Promise<Awaited<ReturnType<typeof consultCNPJ>>> {
+    try {
+        return await consultCNPJ(cnpj, sintegraToken);
+    } catch (error) {
+        if (error instanceof AppError && error.statusCode === 404) throw error;
+        const brasil = await fetchBrasilApiCnpj(cnpj);
+        if (!brasil) throw error;
+        return {
+            cnpj: brasil.cnpj,
+            legalName: brasil.legalName,
+            tradeName: brasil.tradeName,
+            situation: brasil.situation,
+            address: {
+                street: brasil.street, number: brasil.number, complement: brasil.complement, neighborhood: brasil.neighborhood,
+                city: brasil.city, state: brasil.uf, zipCode: brasil.cep, cityIbgeCode: brasil.ibge,
+            },
+            source: 'receitaws',
+            stateRegistration: brasil.stateRegistration,
+            stateRegistrationLookup: brasil.stateRegistration ? 'found' : 'unavailable',
+        };
+    }
+}
+
 // GET /api/accounts/cnpj/:cnpj - Consult CNPJ and return data for auto-fill
 router.get('/cnpj/:cnpj', async (req, res: Response, next: NextFunction) => {
     try {
@@ -961,11 +1050,18 @@ router.get('/cnpj/:cnpj', async (req, res: Response, next: NextFunction) => {
             throw new AppError('CNPJ must have 14 digits', 400);
         }
 
-        // Get Sintegra token from environment (optional)
-        const sintegraToken = process.env.SINTEGRA_TOKEN;
-
-        // Consult CNPJ
-        const cnpjData = await consultCNPJ(cnpj, sintegraToken);
+        // A IE cadastrada tem prioridade e evita uma consulta paga desnecessária.
+        const knownPerson = await prisma.person.findUnique({
+            where: { document: cnpj },
+            select: { stateRegistration: true },
+        });
+        const knownIe = knownPerson?.stateRegistration?.trim();
+        const cnpjData = await consultCnpjWithFallback(cnpj, knownIe ? undefined : process.env.SINTEGRA_TOKEN);
+        if (knownIe) {
+            cnpjData.stateRegistration = knownIe;
+            cnpjData.stateRegistrationLookup = 'found';
+        }
+        // IE indisponível não descarta os dados cadastrais: o formulário avisa (stateRegistrationLookup) e o operador confere na NF-e.
 
         // Check if CNPJ already exists in database
         const existingCompany = await prisma.accountCompany.findUnique({

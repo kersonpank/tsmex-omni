@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useRegisterGestaoModuleActions } from './layout/GestaoModuleActionsContext';
 import { linksApi, vehicleTypesApi } from '../../lib/api';
 import type { Link, VehicleType } from '../../types/index';
 
@@ -16,6 +17,8 @@ const MotoristasTab: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [approveVehicleTypeId, setApproveVehicleTypeId] = useState<Record<string, string>>({});
+  const [gestaoFilterOpen, setGestaoFilterOpen] = useState(false);
+  const [filterApproval, setFilterApproval] = useState<string>('');
 
   const load = async () => {
     setLoading(true);
@@ -35,12 +38,44 @@ const MotoristasTab: React.FC = () => {
 
   useEffect(() => { load(); }, []);
 
+  const filteredLinks = useMemo(() => {
+    if (!filterApproval) return links;
+    return links.filter((l) => l.approvalStatus === filterApproval);
+  }, [links, filterApproval]);
+
+  const motoristasGestao = useMemo(
+    () => ({
+      listActive: !gestaoFilterOpen,
+      filterOpen: gestaoFilterOpen,
+      filterCount: filterApproval ? 1 : 0,
+      pills: filterApproval
+        ? [
+            {
+              id: 'ap',
+              label: `Status: ${statusLabels[filterApproval] ?? filterApproval}`,
+              onRemove: () => setFilterApproval(''),
+            },
+          ]
+        : [],
+      onList: () => {
+        setGestaoFilterOpen(false);
+        void load();
+        document.getElementById('motoristas-tabela')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
+      onFilterToggle: () => setGestaoFilterOpen((v) => !v),
+      disabled: { edit: true, new: true } as const,
+      labels: {
+        edit: 'Aprovação e recusa permanecem nos botões de cada linha.',
+        new: 'Novo motorista: fluxo de cadastro de link (fora desta lista).',
+      },
+    }),
+    [gestaoFilterOpen, filterApproval]
+  );
+
+  useRegisterGestaoModuleActions(() => motoristasGestao, [motoristasGestao]);
+
   const handleApprove = async (id: string, link: Link) => {
     const vehicleTypeId = approveVehicleTypeId[id] ?? link.vehicleTypeId;
-    if (!vehicleTypeId) {
-      alert('Selecione o tipo de veículo antes de aprovar.');
-      return;
-    }
     setActionLoading(id);
     try {
       await linksApi.approve(id, { vehicleTypeId });
@@ -51,6 +86,18 @@ const MotoristasTab: React.FC = () => {
     } finally {
       setActionLoading(null);
     }
+  };
+
+  const handleInvite = async (link: Link) => {
+    setActionLoading(link.id);
+    try {
+      const response = await linksApi.invite(link.id);
+      const url = `${window.location.origin}/#/claim-link?token=${encodeURIComponent(response.data.token)}`;
+      await navigator.clipboard.writeText(url);
+      setError(null);
+      alert('Convite copiado. Envie o link ao transportador pelo canal combinado; ele expira em 7 dias.');
+    } catch (e: any) { setError(e.response?.data?.error || e.message || 'Não foi possível copiar o convite.'); }
+    finally { setActionLoading(null); }
   };
 
   const handleReject = async (id: string) => {
@@ -68,42 +115,63 @@ const MotoristasTab: React.FC = () => {
 
   return (
     <div>
-      <div className="flex justify-between items-center mb-6">
-        <h2 className="text-lg font-bold text-slate-700">Motoristas (Links)</h2>
-        <button type="button" onClick={load} className="px-4 py-2 text-sm text-slate-600 hover:bg-slate-100 rounded-lg">Atualizar</button>
+      <div className="mb-6 flex items-center justify-between">
+        <h2 className="text-lg font-bold text-tower-700 dark:text-tower-200">Transportadores</h2>
       </div>
+      {gestaoFilterOpen && (
+        <div className="mb-4 rounded-xl border border-tower-200 bg-white p-4 dark:border-tower-600 dark:bg-tower-800">
+          <label className="mb-1 block text-xs font-semibold text-tower-600 dark:text-tower-400" htmlFor="mot-ap">
+            Status de aprovação
+          </label>
+          <select
+            id="mot-ap"
+            value={filterApproval}
+            onChange={(e) => setFilterApproval(e.target.value)}
+            className="rounded-lg border border-tower-200 px-3 py-2 text-sm dark:border-tower-600 dark:bg-tower-900 dark:text-tower-100"
+          >
+            <option value="">Todos</option>
+            {Object.keys(statusLabels).map((k) => (
+              <option key={k} value={k}>
+                {statusLabels[k as keyof typeof statusLabels]}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       {error && (
         <div className="mb-4 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{error}</div>
       )}
       {loading ? (
-        <div className="py-12 text-center text-slate-500">Carregando...</div>
+        <div className="py-12 text-center text-tower-500">Carregando...</div>
       ) : links.length === 0 ? (
-        <div className="bg-white border-2 border-dashed border-slate-200 rounded-xl p-12 text-center text-slate-500">Nenhum motorista cadastrado.</div>
+        <div className="bg-white border-2 border-dashed border-tower-200 rounded-xl p-12 text-center text-tower-500">Nenhum transportador cadastrado.</div>
+      ) : filteredLinks.length === 0 ? (
+        <div className="bg-white border-2 border-dashed border-tower-200 rounded-xl p-12 text-center text-tower-500">Nenhum motorista nesta visão.</div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div id="motoristas-tabela" className="bg-white border border-tower-200 rounded-xl overflow-hidden dark:border-tower-600 dark:bg-tower-800">
           <table className="w-full">
-            <thead className="bg-slate-50 border-b border-slate-200">
+            <thead className="bg-tower-50 border-b border-tower-200">
               <tr>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-slate-700">Nome</th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-slate-700">Documento</th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-slate-700">Telefone</th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-slate-700">Tipo veículo</th>
-                <th className="text-left py-3 px-4 text-sm font-semibold text-slate-700">Status</th>
-                <th className="text-right py-3 px-4 text-sm font-semibold text-slate-700">Ações</th>
+                <th className="text-left py-3 px-4 text-sm font-semibold text-tower-700">Nome</th>
+                <th className="text-left py-3 px-4 text-sm font-semibold text-tower-700">Documento</th>
+                <th className="text-left py-3 px-4 text-sm font-semibold text-tower-700">Telefone</th>
+                <th className="text-left py-3 px-4 text-sm font-semibold text-tower-700">Tipo veículo</th>
+                <th className="text-left py-3 px-4 text-sm font-semibold text-tower-700">Status</th>
+                <th className="text-right py-3 px-4 text-sm font-semibold text-tower-700">Ações</th>
               </tr>
             </thead>
             <tbody>
-              {links.map(link => (
-                <tr key={link.id} className="border-b border-slate-100 hover:bg-slate-50">
-                  <td className="py-3 px-4 font-medium text-slate-900">{link.name}</td>
-                  <td className="py-3 px-4 text-slate-600">{link.document}</td>
-                  <td className="py-3 px-4 text-slate-600">{link.phone}</td>
-                  <td className="py-3 px-4 text-slate-600">
+              {filteredLinks.map(link => (
+                <tr key={link.id} className="border-b border-tower-100 hover:bg-tower-50">
+                  <td className="py-3 px-4 font-medium text-tower-900">{link.name}</td>
+                  <td className="py-3 px-4 text-tower-600">{link.document}</td>
+                  <td className="py-3 px-4 text-tower-600">{link.phone}</td>
+                  <td className="py-3 px-4 text-tower-600">
                     {link.approvalStatus === 'PENDING' ? (
                       <select
                         value={approveVehicleTypeId[link.id] ?? link.vehicleTypeId ?? ''}
                         onChange={(e) => setApproveVehicleTypeId((prev) => ({ ...prev, [link.id]: e.target.value }))}
-                        className="border border-slate-300 rounded-lg px-2 py-1 text-sm"
+                        className="border border-tower-300 dark:border-tower-600 rounded-lg px-2 py-1 text-sm bg-white dark:bg-tower-800 text-tower-900 dark:text-tower-100 focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:border-brand-500 transition-colors"
                       >
                         <option value="">Selecione o tipo</option>
                         {vehicleTypes.filter((vt) => vt.active).map((vt) => (
@@ -116,9 +184,9 @@ const MotoristasTab: React.FC = () => {
                   </td>
                   <td className="py-3 px-4">
                     <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                      link.approvalStatus === 'APPROVED' ? 'bg-emerald-100 text-emerald-700' :
+                      link.approvalStatus === 'APPROVED' ? 'bg-brand-100 text-brand-700' :
                       link.approvalStatus === 'REJECTED' ? 'bg-red-100 text-red-700' :
-                      link.approvalStatus === 'PENDING' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'
+                      link.approvalStatus === 'PENDING' ? 'bg-amber-100 text-amber-700' : 'bg-tower-100 text-tower-600'
                     }`}>
                       {statusLabels[link.approvalStatus] ?? link.approvalStatus}
                     </span>
@@ -126,9 +194,12 @@ const MotoristasTab: React.FC = () => {
                   <td className="py-3 px-4 text-right">
                     {link.approvalStatus === 'PENDING' && (
                       <>
-                        <button type="button" disabled={!!actionLoading} onClick={() => handleApprove(link.id, link)} className="text-emerald-600 hover:text-emerald-800 text-sm font-medium mr-3">Aprovar</button>
+                        <button type="button" disabled={!!actionLoading} onClick={() => handleApprove(link.id, link)} className="text-brand-600 hover:text-brand-800 text-sm font-medium mr-3">Aprovar</button>
                         <button type="button" disabled={!!actionLoading} onClick={() => handleReject(link.id)} className="text-red-600 hover:text-red-800 text-sm font-medium">Recusar</button>
                       </>
+                    )}
+                    {link.approvalStatus === 'APPROVED' && !link.userId && (
+                      <button type="button" disabled={!!actionLoading} onClick={() => void handleInvite(link)} className="text-brand-600 hover:text-brand-800 text-sm font-medium">Copiar convite de acesso</button>
                     )}
                   </td>
                 </tr>

@@ -3,6 +3,8 @@ import { z } from 'zod';
 import prisma from '../lib/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
+import { openSecretOrLegacy, sealSecret } from '../lib/secretBox.js';
+import { getOperationSettings, updateOperationSettings } from '../services/operationSettings.js';
 
 const router = Router();
 
@@ -96,7 +98,7 @@ router.get('/models', authenticate, authorize('ADMIN'), async (req: AuthRequest,
 });
 
 // GET /api/settings/llm/models/active - Get active model for capability
-router.get('/models/active', authenticate, async (req: AuthRequest, res: Response, next: NextFunction) => {
+router.get('/models/active', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const capability = (req.query.capability as string) || 'chat';
 
@@ -138,8 +140,7 @@ router.get('/models/active', authenticate, async (req: AuthRequest, res: Respons
             data: {
                 modelId: model.modelId,
                 providerCode: model.provider.code,
-                apiKey: model.provider.apiKey?.apiKey,
-                baseUrl: model.provider.baseUrl,
+                hasApiKey: Boolean(model.provider.apiKey?.active && model.provider.apiKey?.apiKey),
             },
         });
     } catch (error) {
@@ -319,7 +320,7 @@ router.post('/models/:id/test', authenticate, authorize('ADMIN'), async (req: Au
             {
                 apiFormat: model.provider.apiFormat,
                 baseUrl: model.provider.baseUrl,
-                apiKey: model.provider.apiKey.apiKey,
+                apiKey: openSecretOrLegacy(model.provider.apiKey.apiKey).trim(),
             },
             model.modelId
         );
@@ -363,18 +364,26 @@ router.post('/api-keys', authenticate, authorize('ADMIN'), async (req: AuthReque
         // Create preview (last 4 chars)
         const keyPreview = '...' + data.apiKey.slice(-4);
 
+        // Cifra em repouso (falha fechado sem FISCAL_SECRET_KEY)
+        let sealedKey: string;
+        try {
+            sealedKey = sealSecret(data.apiKey);
+        } catch {
+            return next(new AppError('FISCAL_SECRET_KEY não configurada no servidor: não é possível armazenar a chave de API com segurança.', 500));
+        }
+
         // Upsert (update or create)
         const apiKey = await prisma.lLMApiKey.upsert({
             where: { providerId: data.providerId },
             update: {
-                apiKey: data.apiKey,
+                apiKey: sealedKey,
                 keyPreview,
                 label: data.label,
                 active: true,
             },
             create: {
                 providerId: data.providerId,
-                apiKey: data.apiKey,
+                apiKey: sealedKey,
                 keyPreview,
                 label: data.label,
             },
@@ -778,6 +787,88 @@ router.patch('/chat-config/rotation-models/:id', authenticate, authorize('ADMIN'
         res.json({
             success: true,
             data: rotation,
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return next(new AppError(error.errors[0].message, 400));
+        }
+        next(error);
+    }
+});
+
+// ==================== NUMERAÇÃO DE PEDIDOS ====================
+
+// GET /api/settings/order-sequence - Consulta contador atual de numeração de pedidos
+router.get('/order-sequence', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const config = await prisma.orderSequenceConfig.upsert({
+            where: { id: 'global' },
+            update: {},
+            create: { id: 'global', lastNumber: 0 },
+        });
+
+        res.json({
+            success: true,
+            data: config,
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// PATCH /api/settings/order-sequence - Ajusta o contador (proximo pedido sai lastNumber + 1)
+router.patch('/order-sequence', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const schema = z.object({
+            lastNumber: z.number().int().min(0),
+        });
+
+        const data = schema.parse(req.body);
+
+        const config = await prisma.orderSequenceConfig.upsert({
+            where: { id: 'global' },
+            update: { lastNumber: data.lastNumber, updatedBy: req.user!.id },
+            create: { id: 'global', lastNumber: data.lastNumber, updatedBy: req.user!.id },
+        });
+
+        res.json({
+            success: true,
+            data: config,
+        });
+    } catch (error) {
+        if (error instanceof z.ZodError) {
+            return next(new AppError(error.errors[0].message, 400));
+        }
+        next(error);
+    }
+});
+
+// ==================== CONFIGURAÇÕES DA OPERAÇÃO ====================
+
+// GET /api/settings/operation - Consulta as configurações da operação (sem registro, devolve o padrão)
+router.get('/operation', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        res.json({
+            success: true,
+            data: await getOperationSettings(),
+        });
+    } catch (error) {
+        next(error);
+    }
+});
+
+// PATCH /api/settings/operation - Define quem pode trocar o status do pedido à mão (ADMIN sempre incluído)
+router.patch('/operation', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const schema = z.object({
+            manualOrderStatusRoles: z.array(z.enum(['ADMIN', 'HUB', 'LINK'])),
+        });
+
+        const data = schema.parse(req.body);
+
+        res.json({
+            success: true,
+            data: await updateOperationSettings(data, req.user!.id),
         });
     } catch (error) {
         if (error instanceof z.ZodError) {
