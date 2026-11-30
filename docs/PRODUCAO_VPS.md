@@ -172,6 +172,14 @@ publicadas (Packages do repositório).
 
 ### 4.7 Criar o stack `tsmexomni-prod` no Portainer
 
+> **Atualizado em 30/11/2026 — não é mais preciso colar nada no Portainer.** O `Deploy Production` cria o
+> stack sozinho no primeiro deploy, a partir de `docker-stack.prod.yml` do repositório e dos secrets do
+> Environment `production` (`POSTGRES_PASSWORD`, `JWT_SECRET`, `MINIO_ROOT_USER/PASSWORD`, `S3_ACCESS_KEY/SECRET_KEY`,
+> `FISCAL_SECRET_KEY`, `SEED_ADMIN_PASSWORD`, `BACKUP_OFFSITE_*`; variáveis `PROD_DOMAIN`, `MINIO_HOST`,
+> `BACKUP_AGE_RECIPIENT`). No mesmo passo ele roda o seed do admin uma única vez e cria o bucket e o usuário
+> da aplicação no MinIO (§4.8). O GitHub é a fonte única; o Portainer só observa. O roteiro manual abaixo
+> fica como referência para reconstrução sem GitHub.
+
 Stacks → **Add stack** → nome **exatamente** `tsmexomni-prod` (os workflows, o `REDIS_URL` e o healthwatch
 dependem desse prefixo) → *Web editor* → cole o conteúdo de `docker-stack.prod.yml` → *Environment variables* →
 *Load variables from .env file* (cole o bloco abaixo, já preenchido) → **Deploy the stack**.
