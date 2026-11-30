@@ -124,13 +124,45 @@ jobs:
     environment: production
 
     steps:
+      - name: Checkout (arquivo do stack)
+        uses: actions/checkout@v4
+
+      # O stack de produção nasce do REPOSITÓRIO + secrets do Environment `production` (fonte única).
+      # Nada de colar YAML/variáveis no Portainer: ele só observa. Ver docs/PRODUCAO_VPS.md §4.7.
+      - name: Empacotar o arquivo do stack
+        run: echo "STACK_FILE_B64=$(base64 -w0 docker-stack.prod.yml)" >> "$GITHUB_ENV"
+
       - name: Deploy to Production via SSH
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          STACK_FILE_B64: ${{ env.STACK_FILE_B64 }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          MINIO_ROOT_USER: ${{ secrets.MINIO_ROOT_USER }}
+          MINIO_ROOT_PASSWORD: ${{ secrets.MINIO_ROOT_PASSWORD }}
+          S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY }}
+          S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
+          FISCAL_SECRET_KEY: ${{ secrets.FISCAL_SECRET_KEY }}
+          SEED_ADMIN_PASSWORD: ${{ secrets.SEED_ADMIN_PASSWORD }}
+          BACKUP_OFFSITE_BUCKET: ${{ secrets.BACKUP_OFFSITE_BUCKET }}
+          BACKUP_OFFSITE_ENDPOINT: ${{ secrets.BACKUP_OFFSITE_ENDPOINT }}
+          BACKUP_OFFSITE_ACCESS_KEY: ${{ secrets.BACKUP_OFFSITE_ACCESS_KEY }}
+          BACKUP_OFFSITE_SECRET_KEY: ${{ secrets.BACKUP_OFFSITE_SECRET_KEY }}
+          BACKUP_AGE_RECIPIENT: ${{ vars.BACKUP_AGE_RECIPIENT }}
+          ACBR_CLIENT_ID_PRODUCAO: ${{ secrets.ACBR_CLIENT_ID_PRODUCAO }}
+          ACBR_CLIENT_SECRET_PRODUCAO: ${{ secrets.ACBR_CLIENT_SECRET_PRODUCAO }}
+          EFRETE_PRODUCAO_USUARIO: ${{ secrets.EFRETE_PRODUCAO_USUARIO }}
+          EFRETE_PRODUCAO_SENHA: ${{ secrets.EFRETE_PRODUCAO_SENHA }}
+          EFRETE_PRODUCAO_INTEGRADOR: ${{ secrets.EFRETE_PRODUCAO_INTEGRADOR }}
+          EFRETE_PRODUCAO_INTEGRADOR_CNPJ: ${{ secrets.EFRETE_PRODUCAO_INTEGRADOR_CNPJ }}
+          OPS_ALERT_WEBHOOK_URL: ${{ secrets.OPS_ALERT_WEBHOOK_URL }}
+          OPS_ALERT_WEBHOOK_TOKEN: ${{ secrets.OPS_ALERT_WEBHOOK_TOKEN }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 30m
+          envs: STACK_FILE_B64,POSTGRES_PASSWORD,JWT_SECRET,MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,S3_ACCESS_KEY,S3_SECRET_KEY,FISCAL_SECRET_KEY,SEED_ADMIN_PASSWORD,BACKUP_OFFSITE_BUCKET,BACKUP_OFFSITE_ENDPOINT,BACKUP_OFFSITE_ACCESS_KEY,BACKUP_OFFSITE_SECRET_KEY,BACKUP_AGE_RECIPIENT,ACBR_CLIENT_ID_PRODUCAO,ACBR_CLIENT_SECRET_PRODUCAO,EFRETE_PRODUCAO_USUARIO,EFRETE_PRODUCAO_SENHA,EFRETE_PRODUCAO_INTEGRADOR,EFRETE_PRODUCAO_INTEGRADOR_CNPJ,OPS_ALERT_WEBHOOK_URL,OPS_ALERT_WEBHOOK_TOKEN
           script: |
             set -euo pipefail
             TAG="${{ needs.build-and-push.outputs.sha_tag }}"
@@ -141,11 +173,80 @@ jobs:
             STACK_PREFIX=tsmexomni-prod
             # Domínio público de produção (GitHub → Environments → production → Variables → PROD_DOMAIN).
             PROD_DOMAIN="${{ vars.PROD_DOMAIN }}"; PROD_DOMAIN="${PROD_DOMAIN:-tsmex.com.br}"
+            MINIO_HOST="${{ vars.MINIO_HOST }}"; MINIO_HOST="${MINIO_HOST:-minio.tsmex.com.br}"
             API_SVC=${STACK_PREFIX}_api
             WEB_SVC=${STACK_PREFIX}_web
             MIGRATE_SVC=${STACK_PREFIX}_migrate
             WORKER_SVC=${STACK_PREFIX}_worker
             BACKUP_SVC=${STACK_PREFIX}_backup
+
+            wait_health() {
+              echo "Aguardando https://${PROD_DOMAIN}/api/health ..."
+              for i in $(seq 1 60); do
+                CODE=$(curl -s -o /tmp/tsmex-health.json -w '%{http_code}' "https://${PROD_DOMAIN}/api/health" || echo 000)
+                if [ "$CODE" = "200" ]; then cat /tmp/tsmex-health.json; echo; return 0; fi
+                sleep 5
+              done
+              echo "❌ /api/health não respondeu 200 em 5 min (último HTTP $CODE)."
+              cat /tmp/tsmex-health.json 2>/dev/null || true
+              docker service ls --filter "name=${STACK_PREFIX}_"
+              return 1
+            }
+
+            # 0) PRIMEIRO deploy: o stack ainda não existe → cria a partir do repositório e dos secrets.
+            if ! docker service inspect "$API_SVC" >/dev/null 2>&1; then
+              echo "Stack $STACK_PREFIX não existe: criando (primeiro deploy)."
+              for v in POSTGRES_PASSWORD JWT_SECRET MINIO_ROOT_USER MINIO_ROOT_PASSWORD S3_ACCESS_KEY S3_SECRET_KEY FISCAL_SECRET_KEY SEED_ADMIN_PASSWORD; do
+                [ -n "${!v:-}" ] || { echo "❌ Secret $v ausente no Environment production."; exit 1; }
+              done
+              install -d -m 700 "$HOME/tsmex-prod"
+              printf '%s' "$STACK_FILE_B64" | base64 -d > "$HOME/tsmex-prod/docker-stack.prod.yml"
+              export GITHUB_REPOSITORY="${{ github.repository }}" PROD_DOMAIN MINIO_HOST
+              export DATABASE_URL="postgresql://postgres:${POSTGRES_PASSWORD}@${STACK_PREFIX}_postgres:5432/tsmex?schema=public"
+              export S3_BUCKET=tsmex-prod-uploads JWT_EXPIRES_IN=7d FISCAL_PROVIDER=acbr FISCAL_CTE_PROVIDER=acbr
+              export BACKUP_OFFSITE_PROVIDER=Cloudflare BACKUP_OFFSITE_REGION=auto
+              export RUN_SEED=true
+              docker stack deploy --with-registry-auth --detach=true -c "$HOME/tsmex-prod/docker-stack.prod.yml" "$STACK_PREFIX"
+
+              echo "Aguardando a migração inicial (com seed do admin)..."
+              MIGRATED=""
+              for i in $(seq 1 120); do
+                ST=$(docker service ps "$MIGRATE_SVC" --no-trunc --format '{{.CurrentState}}' | head -1 || true)
+                if echo "$ST" | grep -q Complete; then MIGRATED=1; break; fi
+                if echo "$ST" | grep -qE 'Failed|Rejected'; then break; fi
+                sleep 5
+              done
+              if [ -z "$MIGRATED" ]; then
+                echo "❌ Migração inicial não concluiu (estado: ${ST:-?})."
+                docker service logs "$MIGRATE_SVC" --tail 150 --raw 2>&1 || true
+                exit 1
+              fi
+              # Seed só uma vez: a migração roda de novo a cada deploy e não pode resemear.
+              docker service update -d --env-add RUN_SEED=false --env-rm SEED_ADMIN_PASSWORD "$MIGRATE_SVC" >/dev/null
+
+              echo "MinIO: bucket e usuário da aplicação (política só do bucket, docs/MINIO_BUCKET_POLICY.md)..."
+              MINIO_CID=""
+              for i in $(seq 1 36); do
+                MINIO_CID=$(docker ps --filter "label=com.docker.swarm.service.name=${STACK_PREFIX}_minio" --filter status=running --format '{{.ID}}' | head -1)
+                [ -n "$MINIO_CID" ] && docker exec "$MINIO_CID" sh -c 'mc alias set local http://127.0.0.1:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"' >/dev/null 2>&1 && break
+                MINIO_CID=""; sleep 5
+              done
+              [ -n "$MINIO_CID" ] || { echo "❌ MinIO não ficou pronto."; exit 1; }
+              docker exec -e S3_BUCKET -e S3_ACCESS_KEY -e S3_SECRET_KEY "$MINIO_CID" sh -c '
+                set -e
+                mc mb --ignore-existing "local/$S3_BUCKET"
+                printf "%s" "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"s3:ListBucket\",\"s3:GetBucketLocation\"],\"Resource\":[\"arn:aws:s3:::$S3_BUCKET\"]},{\"Effect\":\"Allow\",\"Action\":[\"s3:GetObject\",\"s3:PutObject\",\"s3:DeleteObject\"],\"Resource\":[\"arn:aws:s3:::$S3_BUCKET/*\"]}]}" > /tmp/tsmex-app.json
+                mc admin policy create local tsmex-app /tmp/tsmex-app.json >/dev/null 2>&1 || true
+                mc admin user add local "$S3_ACCESS_KEY" "$S3_SECRET_KEY" >/dev/null
+                mc admin policy attach local tsmex-app --user "$S3_ACCESS_KEY" >/dev/null 2>&1 || true
+                rm -f /tmp/tsmex-app.json
+                echo "bucket $S3_BUCKET e usuário $S3_ACCESS_KEY prontos"'
+
+              wait_health
+              docker service ls --filter "name=${STACK_PREFIX}_"
+              echo "✅ Stack criado. O próximo Deploy Production troca para a imagem exata ($TAG) com backup antes da migração."
+              exit 0
+            fi
 
             for svc in "$API_SVC" "$WEB_SVC" "$MIGRATE_SVC" "$WORKER_SVC" "$BACKUP_SVC"; do
               if ! docker service inspect "$svc" >/dev/null 2>&1; then
