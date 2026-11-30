@@ -111,7 +111,10 @@ install_keys() {
 ensure_user() {
   local user="$1" extra_groups="${2:-}"
   if ! id "$user" >/dev/null 2>&1; then
-    useradd --create-home --shell /bin/bash --comment "TSM EX ($user)" "$user"
+    local group_opt=()
+    # Ubuntu já traz o grupo "admin" (legado do sudo): reaproveita como grupo primário em vez de falhar.
+    if getent group "$user" >/dev/null 2>&1; then group_opt=(-g "$user"); fi
+    useradd --create-home --shell /bin/bash --comment "TSM EX ($user)" "${group_opt[@]}" "$user"
     ok "usuário $user criado"
   fi
   passwd -l "$user" >/dev/null 2>&1 || true   # sem senha: só entra por chave
