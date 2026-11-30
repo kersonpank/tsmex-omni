@@ -394,7 +394,9 @@ backend = systemd
 [sshd]
 enabled = true
 port = ${SSH_PORT}
-mode = aggressive
+# normal (não aggressive): com senha desligada, conexão que cai antes da autenticação (troca de chave
+# do host, teste de porta) não é ataque e baniu o próprio dono em 30/11/2026. Login recusado continua contando.
+mode = normal
 EOF
 systemctl enable fail2ban >/dev/null 2>&1
 systemctl restart fail2ban
