@@ -1,11 +1,16 @@
 /**
- * Serializador único dos segredos fiscais: nenhuma resposta HTTP pode carregar a senha da AT&M nem a do
- * certificado A1 (cifradas ou não). Aplicado a TODA resposta JSON por `fiscalSecretsGuard` (index.ts),
+ * Serializador único dos segredos fiscais. Remove senhas fiscais de toda resposta JSON
+ * por `fiscalSecretsGuard` (index.ts),
  * inclusive quando uma rota devolve o emitente inteiro via `include: { fiscalEmitter: true }`.
  */
 import type { NextFunction, Request, Response } from 'express';
 
-export const FISCAL_SECRET_KEYS: ReadonlySet<string> = new Set(['atmPasswordEncrypted', 'certificatePasswordEncrypted']);
+export const FISCAL_SECRET_KEYS: ReadonlySet<string> = new Set([
+    'atmPasswordEncrypted',
+    'certificatePasswordEncrypted',
+    'efretePassword',
+    'efretePasswordEncrypted',
+]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     if (value === null || typeof value !== 'object') return false;
@@ -14,16 +19,20 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Cópia profunda sem as chaves secretas. Mantém Date, Buffer e demais instâncias como estão. */
-export function stripFiscalSecrets<T>(value: T, seen: WeakSet<object> = new WeakSet()): T {
+export function stripFiscalSecrets<T>(value: T, seen: WeakMap<object, object> = new WeakMap()): T {
     if (Array.isArray(value)) {
-        if (seen.has(value)) return value;
-        seen.add(value);
-        return value.map((item) => stripFiscalSecrets(item, seen)) as unknown as T;
+        const existing = seen.get(value);
+        if (existing) return existing as T;
+        const out: unknown[] = [];
+        seen.set(value, out);
+        for (const item of value) out.push(stripFiscalSecrets(item, seen));
+        return out as T;
     }
     if (!isPlainObject(value)) return value;
-    if (seen.has(value)) return value;
-    seen.add(value);
+    const existing = seen.get(value);
+    if (existing) return existing as T;
     const out: Record<string, unknown> = {};
+    seen.set(value, out);
     for (const [key, item] of Object.entries(value)) {
         if (FISCAL_SECRET_KEYS.has(key)) continue;
         out[key] = stripFiscalSecrets(item, seen);

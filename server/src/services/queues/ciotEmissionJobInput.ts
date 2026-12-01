@@ -5,13 +5,14 @@ import prisma from '../../lib/prisma.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { requireSelectedIbge } from '../selectedCity.js';
 import { manifestRouteCities } from '../manifestAnttSuggestion.js';
-import { resolveCiotContratante, resolveMatrizCnpj, type EfreteEnvironment } from '../efrete/efreteConfig.js';
+import { normalizeEfreteEnvironment, resolveCiotContratante, resolveMatrizCnpj, type EfreteEmitter, type EfreteEnvironment } from '../efrete/efreteConfig.js';
+import { getCiotJobEmitterId, resolveCiotFiscalEmitter } from '../efrete/ciotFiscalEmitter.js';
 import { resolveCiotRouteCeps } from '../efrete/ciotRouteCeps.js';
 import { digits, normalizeEfreteRntrc, normalizeEfreteAddressNumber, normalizeEfreteCep, splitPhone } from '../efrete/efreteUtil.js';
 import type { CiotMapperInput, CiotRequestData, CiotTipoViagemApi } from '../efrete/efreteCiotMapper.js';
 
 /** Formato persistido em `CiotEmissionJob.requestData` — Carta Frete + campos que só existem no Fracionado. */
-export type StoredCiotRequestData = CiotRequestData & { contratantesCargaFracionada?: string[] };
+export type StoredCiotRequestData = CiotRequestData & { contratantesCargaFracionada?: string[]; fiscalEmitterId?: string };
 
 /** Mesma extração no preflight da rota e no worker. */
 export function ciotNotasFiscaisFromLegs(legs: Array<{ order?: { demand?: {
@@ -48,10 +49,7 @@ export interface BuildCiotEmissionInputDeps {
     prisma?: {
         ciotEmissionJob: { findUniqueOrThrow: (...args: any[]) => Promise<any> };
         manifest: { findUniqueOrThrow: (...args: any[]) => Promise<any> };
-        fiscalEmitter: {
-            findUnique: (...args: any[]) => Promise<any>;
-            findFirst: (...args: any[]) => Promise<any>;
-        };
+        fiscalEmitter: Pick<typeof prisma.fiscalEmitter, 'findUnique' | 'findFirst'>;
         person?: { findFirst: (...args: any[]) => Promise<any> };
     };
     ensureIntegratorPerson?: typeof ensureEfreteIntegratorPerson;
@@ -64,6 +62,7 @@ export async function buildCiotEmissionInputForJob(
 ): Promise<{
     mapperInput: CiotMapperInput;
     environment: EfreteEnvironment;
+    emitter: EfreteEmitter;
 }> {
     const db = deps.prisma ?? prisma;
     const resolveIbge = deps.resolveIbgeMunicipio ?? requireSelectedIbge;
@@ -92,28 +91,19 @@ export async function buildCiotEmissionInputForJob(
     if (manifest.driver.active === false) throw new AppError('Motorista inativo. Selecione um motorista ativo.', 400);
     if (!manifest.driver.cnhNumber) throw new AppError('Motorista sem número de CNH cadastrado.', 400);
 
-    let fiscalEmitter: any = null;
-    if (manifest.fiscalEmitterId != null) {
-        fiscalEmitter = await db.fiscalEmitter.findUnique({
-            where: { id: manifest.fiscalEmitterId },
-            include: { person: true },
-        });
-        if (!fiscalEmitter?.person) {
-            throw new AppError('FiscalEmitter selecionado no manifesto não encontrado ou sem pessoa (CNPJ).', 400);
-        }
-    } else {
-        fiscalEmitter = await db.fiscalEmitter.findFirst({
-            where: { hubId: manifest.hubId ?? undefined, active: true },
-            orderBy: [{ defaultForHub: 'desc' }, { updatedAt: 'desc' }],
-            include: { person: true },
-        });
-        if (!fiscalEmitter?.person) {
-            throw new AppError('Hub sem FiscalEmitter ativo — obrigatório como Contratante do CIOT.', 400);
-        }
+    const jobEmitterId = getCiotJobEmitterId(job.requestData);
+    const fiscalEmitter = await resolveCiotFiscalEmitter(manifest, jobEmitterId, db.fiscalEmitter);
+    if (!fiscalEmitter?.person) {
+        const message = jobEmitterId || manifest.fiscalEmitterId
+            ? 'FiscalEmitter selecionado no manifesto não encontrado ou sem pessoa (CNPJ).'
+            : 'Hub sem FiscalEmitter ativo — obrigatório como Contratante do CIOT.';
+        throw new AppError(message, 400);
     }
 
-    const efreteEnv = fiscalEmitter.efreteEnvironment ?? 'HOMOLOGACAO';
-    const environment: EfreteEnvironment = efreteEnv === 'PRODUCAO' ? 'producao' : 'homologacao';
+    const efreteEnvironment = job.environment === 'PRODUCAO' || job.environment === 'HOMOLOGACAO'
+        ? job.environment
+        : fiscalEmitter.efreteEnvironment;
+    const environment = normalizeEfreteEnvironment(efreteEnvironment);
     const contratanteDoc = digits(fiscalEmitter.person.document).padStart(14, '0').slice(0, 14);
     const matrizCnpj = resolveMatrizCnpj(contratanteDoc, environment);
     const integradorPerson = matrizCnpj === contratanteDoc ? null : await (deps.ensureIntegratorPerson ?? ensureEfreteIntegratorPerson)(environment);
@@ -165,5 +155,6 @@ export async function buildCiotEmissionInputForJob(
         requestData: { ...requestData, composicaoVeicular: composition.traction?.wheelType === 'Cavalo' && composition.trailers.length > 0 },
     };
 
-    return { mapperInput, environment };
+    const { id, efreteUser, efretePasswordEncrypted } = fiscalEmitter;
+    return { mapperInput, environment, emitter: { id, efreteEnvironment, efreteUser, efretePasswordEncrypted } };
 }

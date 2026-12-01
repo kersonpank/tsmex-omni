@@ -7,12 +7,17 @@ describe('emitente fiscal', () => {
         expect(validateEmitterForm({ ...emptyEmitterForm(), personId: 'p', cargoInsurerCnpj: '123' })).toHaveProperty('cargoInsurerCnpj');
         expect(validateEmitterForm({ ...emptyEmitterForm(), personId: 'p', cargoInsurerCnpj: '11.222.333/0001-81' })).toEqual({});
     });
-    it('só envia a senha da averbação quando digitada e leva o campo de totais do MDF-e', () => {
+    it('só envia senhas preenchidas e leva o campo de totais do MDF-e', () => {
         const base = { ...emptyEmitterForm(), personId: 'p', mdfeCargoTotalsSource: 'ORDER_REAL_WEIGHT' as const };
         const keep = buildEmitterPayload(base);
         expect(keep).not.toHaveProperty('atmPassword');
+        expect(keep).not.toHaveProperty('efretePassword');
         expect(keep.mdfeCargoTotalsSource).toBe('ORDER_REAL_WEIGHT');
         expect(buildEmitterPayload({ ...base, atmPassword: 'x' })).toHaveProperty('atmPassword', 'x');
+        expect(buildEmitterPayload({ ...base, efreteUser: ' operador ', efretePassword: ' senha ' })).toMatchObject({
+            efreteUser: 'operador', efretePassword: ' senha ',
+        });
+        expect(buildEmitterPayload({ ...base, efretePassword: ' ' })).not.toHaveProperty('efretePassword');
         expect(keep).toMatchObject({ hubId: null, displayName: null, environment: 'HOMOLOGACAO', provider: 'SIMULATED' });
     });
 });

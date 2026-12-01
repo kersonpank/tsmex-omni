@@ -4,16 +4,19 @@ import { EfreteApiError } from '../efrete/efreteHttp.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { pdfRetryDelayMs, processCiotEmissionJob } from './ciotEmissionProcessor.js';
 
+const emitter = { id: 'emitter-1', efreteEnvironment: 'PRODUCAO', efreteUser: 'emitter-user', efretePasswordEncrypted: 'sealed-fixture' } as const;
+
 function setup(phase: string, existing: boolean) {
     const calls: Array<[string, unknown[]]> = [];
-    const ciotJob = { id: 'job-1', manifestId: 'manifest-1', idOperacaoCliente: 'op-1', phase, attemptCount: 0, maxAttempts: 3, codigoIdentificacaoOperacao: phase === 'DOWNLOADING_FILES' ? 'CIOT-1' : undefined, environment: phase === 'DOWNLOADING_FILES' ? 'PRODUCAO' : undefined };
+    const ciotJob = { id: 'job-1', manifestId: 'manifest-1', idOperacaoCliente: 'op-1', phase, attemptCount: 0, maxAttempts: 3, codigoIdentificacaoOperacao: phase === 'DOWNLOADING_FILES' ? 'CIOT-1' : undefined, environment: 'PRODUCAO', requestData: { fiscalEmitterId: emitter.id } };
     const deps: any = {
         prisma: {
             ciotEmissionJob: { findUniqueOrThrow: async () => ciotJob, update: async (...args: unknown[]) => calls.push(['update', [...args]]) },
+            fiscalEmitter: { findUnique: async () => emitter, findFirst: async () => null },
             manifest: { findUniqueOrThrow: async () => ({ link: { id: 'link', vehiclePlate: 'ABC1D23', rntrc: '123456789', trailerPlate: 'REB1A11', tractionUnit: { id: 'u1', plate: 'ABC1D23', role: 'TRACTION', chassi: '9BWZZZ377VT004251', renavam: '12345678901', axles: 3, rntrc: '987654321', ownerDocument: '11222333000181', ownerName: 'Dono' } }, driver: { id: 'driver' } }) },
             manifestFiscalDocument: { create: async (...args: unknown[]) => calls.push(['document', [...args]]), findFirst: async () => null, update: async (...args: unknown[]) => calls.push(['document-update', [...args]]) },
         },
-        buildCiotEmissionInputForJob: async () => ({ mapperInput: { tipoViagem: 'Padrao', idOperacaoCliente: 'op-1', matrizCnpj: '12345678901234', contratante: { nomeOuRazaoSocial: 'C', cpfOuCnpj: '12345678901234', endereco: { bairro: 'B', cep: '12345678', codigoMunicipio: 1, rua: 'R', numero: '1' } }, contratado: { cpfOuCnpj: '1', rntrc: '1' }, motorista: { cpfOuCnpj: '1', cnh: '1', celular: { ddd: 11, numero: 999999999 } }, codigoMunicipioOrigem: 1, codigoMunicipioDestino: 2, veiculos: ['ABC1D23'], notasFiscais: [{ numero: '1', serie: '1', valorTotal: 1, pesoKg: 1 }], requestData: { documentoViagem: 'D', distanciaPercorrida: 1, dataFimViagem: '2026-01-01', altoDesempenho: false, composicaoVeicular: false, tipoPagamento: 'TransferenciaBancaria', entregaDocumentacao: 'Cliente', valores: { totalOperacao: 1, totalViagem: 1, totalAdiantamento: 0, totalQuitacao: 1 }, impostos: {}, pagamentos: [], destinatario: { nomeOuRazaoSocial: 'D', cpfOuCnpj: '1', endereco: { bairro: 'B', cep: '12345678', codigoMunicipio: 2, rua: 'R', numero: '1' } } } }, environment: 'producao' }),
+        buildCiotEmissionInputForJob: async () => ({ mapperInput: { tipoViagem: 'Padrao', idOperacaoCliente: 'op-1', matrizCnpj: '12345678901234', contratante: { nomeOuRazaoSocial: 'C', cpfOuCnpj: '12345678901234', endereco: { bairro: 'B', cep: '12345678', codigoMunicipio: 1, rua: 'R', numero: '1' } }, contratado: { cpfOuCnpj: '1', rntrc: '1' }, motorista: { cpfOuCnpj: '1', cnh: '1', celular: { ddd: 11, numero: 999999999 } }, codigoMunicipioOrigem: 1, codigoMunicipioDestino: 2, veiculos: ['ABC1D23'], notasFiscais: [{ numero: '1', serie: '1', valorTotal: 1, pesoKg: 1 }], requestData: { documentoViagem: 'D', distanciaPercorrida: 1, dataFimViagem: '2026-01-01', altoDesempenho: false, composicaoVeicular: false, tipoPagamento: 'TransferenciaBancaria', entregaDocumentacao: 'Cliente', valores: { totalOperacao: 1, totalViagem: 1, totalAdiantamento: 0, totalQuitacao: 1 }, impostos: {}, pagamentos: [], destinatario: { nomeOuRazaoSocial: 'D', cpfOuCnpj: '1', endereco: { bairro: 'B', cep: '12345678', codigoMunicipio: 2, rua: 'R', numero: '1' } } } }, environment: 'producao', emitter }),
         ensureMotoristaRegistrado: async (...args: unknown[]) => calls.push(['motorista', [...args]]),
         ensureProprietarioRegistrado: async (...args: unknown[]) => calls.push(['proprietario', [...args]]),
         ensureVeiculoRegistrado: async (...args: unknown[]) => calls.push(['veiculo', [...args]]),
@@ -26,13 +29,16 @@ function setup(phase: string, existing: boolean) {
 }
 
 describe('CIOT processor environment and idempotency', () => {
-    it('forwards producao to registrations, consultation, and submission', async () => {
+    it('uses the same emitter for registration, consultation, submission, and PDF', async () => {
         const { calls, deps, job } = setup('QUEUED', false);
         await processCiotEmissionJob(job, deps);
-        for (const name of ['motorista', 'proprietario', 'veiculo', 'consulta', 'submit']) {
+        for (const name of ['motorista', 'proprietario', 'veiculo', 'consulta', 'submit', 'pdf']) {
             const call = calls.find(([kind]) => kind === name);
-            assert.equal(call?.[1].at(-1), 'producao', name);
+            assert.deepEqual(call?.[1].at(-1), emitter, name);
         }
+        const document = calls.find(([kind]) => kind === 'document')?.[1][0] as { data: { fiscalEmitterId: string; environment: string } };
+        assert.equal(document.data.fiscalEmitterId, emitter.id);
+        assert.equal(document.data.environment, 'PRODUCAO');
     });
 
     it('registers one vehicle per plate (cavalo and reboque) and the owner with the cavalo RNTRC', async () => {
@@ -67,7 +73,7 @@ describe('CIOT processor environment and idempotency', () => {
     it('consults existing CIOT with environment and does not submit', async () => {
         const { calls, deps, job } = setup('CADASTROS_ENSURING', true);
         await processCiotEmissionJob(job, deps);
-        assert.deepEqual(calls.find(([kind]) => kind === 'consulta')?.[1], ['op-1', '12345678901234', 'producao']);
+        assert.deepEqual(calls.find(([kind]) => kind === 'consulta')?.[1], ['op-1', '12345678901234', emitter]);
         assert.equal(calls.some(([kind]) => kind === 'submit'), false);
     });
 
@@ -75,6 +81,19 @@ describe('CIOT processor environment and idempotency', () => {
         const { calls, deps, job } = setup('DONE', false);
         await processCiotEmissionJob(job, deps);
         assert.deepEqual(calls, []);
+    });
+
+    it('grava emitente e ambiente de job legado antes de qualquer chamada ao e-Frete', async () => {
+        const { calls, deps, job } = setup('QUEUED', false);
+        const record = await deps.prisma.ciotEmissionJob.findUniqueOrThrow();
+        record.environment = null;
+        record.requestData = { documentoViagem: 'D' };
+        await processCiotEmissionJob(job, deps);
+        assert.deepEqual(calls[0], ['update', [{
+            where: { id: record.id },
+            data: { requestData: { documentoViagem: 'D', fiscalEmitterId: emitter.id }, environment: 'PRODUCAO' },
+        }]]);
+        assert.equal(calls[1][0], 'motorista');
     });
 });
 
@@ -98,6 +117,20 @@ describe('CIOT processor: erro local e arquivamento do PDF', () => {
         const job: any = { data: { ciotEmissionJobId: 'job-1' }, token: 'tok', moveToDelayed: async (at: number) => { moved.push(at); } };
         return { job, moved };
     }
+
+    it('retoma o PDF no emitente do job e no ambiente original da operação', async () => {
+        const { calls, deps, job } = setup('DOWNLOADING_FILES', true);
+        const lookedUp: string[] = [];
+        deps.prisma.manifest.findUniqueOrThrow = async () => ({ fiscalEmitterId: 'novo-emitente', hubId: 'hub-1' });
+        deps.prisma.fiscalEmitter.findUnique = async ({ where }: { where: { id: string } }) => {
+            lookedUp.push(where.id);
+            return { ...emitter, efreteEnvironment: 'HOMOLOGACAO' };
+        };
+        await processCiotEmissionJob(job, deps);
+        assert.deepEqual(lookedUp, [emitter.id]);
+        assert.deepEqual(calls.find(([kind]) => kind === 'pdf')?.[1], ['CIOT-1', emitter]);
+        assert.ok(calls.every(([kind]) => kind !== 'consulta' && kind !== 'submit'));
+    });
 
     it('AppError 400 na montagem do pedido vira FAILED com a mensagem real, sem prefixo de comunicação', async () => {
         const { calls, deps, job } = setup('QUEUED', false);

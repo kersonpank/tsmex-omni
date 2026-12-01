@@ -18,6 +18,7 @@ const EMITTER = {
     id: 'em-1', personId: 'p-1', person: { id: 'p-1', documentType: 'CNPJ', document: '11222333000181', legalName: 'TransMesquita Ltda' },
     displayName: 'TransMesquita', rntrc: '123', cteSeries: 1, lastCteNumber: 10, lastDceNumber: 0, lastMinutaNumber: 0,
     environment: 'HOMOLOGACAO', efreteEnvironment: 'HOMOLOGACAO', provider: 'SIMULATED', providerStatus: 'READY', certificateStatus: 'MISSING',
+    efreteUser: 'operador', hasEfretePassword: true,
     active: true, defaultForHub: false, distribuicaoNfeEnabled: false, mdfeCargoTotalsSource: 'TRIP_COUNTER',
     readiness: { readyForMinuta: true, readyForHomologation: false, readyForProduction: false, issues: ['Certificado A1 não enviado.'] },
 };
@@ -84,13 +85,34 @@ describe('Sistema: configurar dentro da V2', () => {
         const drawer = await screen.findByRole('dialog');
         expect(await within(drawer).findByText('Certificado A1 não enviado.')).toBeInTheDocument();
 
+        const ciotHelp = within(drawer).getByRole('button', { name: 'Ajuda sobre as credenciais e-Frete' });
+        await userEvent.hover(ciotHelp);
+        expect(within(drawer).getByRole('tooltip')).toHaveTextContent('vincular o TSM como integrador');
+        await userEvent.unhover(ciotHelp);
+        expect(within(drawer).queryByRole('tooltip')).toBeNull();
+        const ciotEnvironment = within(drawer).getByRole('combobox', { name: 'Ambiente do CIOT (e-Frete)' });
+        await userEvent.click(ciotEnvironment);
+        await userEvent.tab({ shift: true });
+        expect(ciotHelp).toHaveFocus();
+        expect(within(drawer).getByRole('tooltip')).toHaveTextContent('0800 943 3800');
+        await userEvent.keyboard('{Escape}');
+        expect(within(drawer).queryByRole('tooltip')).toBeNull();
+
+        const ciotPassword = within(drawer).getByLabelText('Senha e-Frete');
+        expect(ciotPassword).toHaveAttribute('type', 'password');
+        expect(ciotPassword).toHaveAttribute('autocomplete', 'new-password');
+        expect(ciotPassword).toHaveAttribute('placeholder', '•••••• (já cadastrada)');
+        expect(ciotPassword).toHaveValue('');
+        expect(within(drawer).getByLabelText('Usuário e-Frete')).toHaveValue('operador');
+        await userEvent.selectOptions(ciotEnvironment, 'PRODUCAO');
         await userEvent.selectOptions(within(drawer).getByRole('combobox', { name: 'Origem dos totais do MDF-e' }), 'ORDER_REAL_WEIGHT');
         await userEvent.click(within(drawer).getByRole('button', { name: 'Salvar emitente' }));
 
         await waitFor(() => expect(calls.find((c) => c.url === '/fiscal-emitters/em-1' && c.method === 'patch')).toBeTruthy());
         const body = calls.find((c) => c.url === '/fiscal-emitters/em-1' && c.method === 'patch')?.data;
-        expect(body).toMatchObject({ personId: 'p-1', mdfeCargoTotalsSource: 'ORDER_REAL_WEIGHT', environment: 'HOMOLOGACAO', rntrc: '123' });
+        expect(body).toMatchObject({ personId: 'p-1', mdfeCargoTotalsSource: 'ORDER_REAL_WEIGHT', environment: 'HOMOLOGACAO', rntrc: '123', efreteEnvironment: 'PRODUCAO', efreteUser: 'operador' });
         expect(body).not.toHaveProperty('atmPassword');
+        expect(body).not.toHaveProperty('efretePassword');
         expect(calls.some((c) => c.url.endsWith('/certificate'))).toBe(false);
     });
 });

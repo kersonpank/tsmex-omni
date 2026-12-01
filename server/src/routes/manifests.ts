@@ -21,7 +21,8 @@ import { describeOpenMdfe, findOpenMdfeForManifest } from '../services/fiscal/md
 import { getManifestMargin } from '../services/pricingService.js';
 import { upsertFreightAgreement } from '../services/manifestFreightAgreementService.js';
 import { getManifestTripPriceEstimate } from '../services/manifestTripPriceEstimateService.js';
-import { isEfreteCredentialsConfigured, resolveCiotContratante, resolveMatrizCnpj } from '../services/efrete/efreteConfig.js';
+import { isEfreteCredentialsConfigured, normalizeEfreteEnvironment, resolveCiotContratante, resolveMatrizCnpj } from '../services/efrete/efreteConfig.js';
+import { getCiotJobEmitterId, resolveCiotFiscalEmitter } from '../services/efrete/ciotFiscalEmitter.js';
 import { ciotCompositionFlag, emitCiotSchema, validateCiotPersonAddress, validateCiotPreflight } from '../services/efrete/ciotPreflight.js';
 import { splitPhone } from '../services/efrete/efreteUtil.js';
 import { suggestCiotTipoViagem } from '../services/efrete/ciotTipoViagemRule.js';
@@ -1709,7 +1710,8 @@ router.post('/:id/emit-ciot', authenticate, authorize('ADMIN', 'HUB'), async (re
 
         const manifest = await prisma.manifest.findUnique({ where: { id }, include: { link: { include: { ...linkVehicleInclude, person: true } }, driver: { include: { person: true } }, fiscalEmitter: { include: { person: true } }, vehicleAssignments: manifestVehicleAssignmentsInclude, legs: { include: { order: { include: { demand: true } } } } } });
         if (!manifest) throw new AppError('Manifest not found', 404);
-        if (req.user!.roles.includes('HUB') && req.user!.hubId && manifest.hubId !== req.user!.hubId) {
+        const isAdmin = req.user!.roles.includes('ADMIN');
+        if (!isAdmin && (!req.user!.hubId || manifest.hubId !== req.user!.hubId)) {
             throw new AppError('Not authorized', 403);
         }
         if (manifest.status !== 'ACCEPTED') throw new AppError('Aceite a oferta antes de emitir o CIOT desta viagem.', 409);
@@ -1743,25 +1745,31 @@ router.post('/:id/emit-ciot', authenticate, authorize('ADMIN', 'HUB'), async (re
         if (existingJob && ['QUEUED', 'CADASTROS_ENSURING', 'SUBMITTED', 'POLLING'].includes(existingJob.phase)) {
             throw new AppError('Já existe uma emissão de CIOT em processamento para este manifesto.', 409);
         }
-        // O CIOT já existe no provedor e só falta arquivar o PDF: retomar o MESMO job. Criar outro
-        // registro geraria um novo idOperacaoCliente e, com ele, um segundo CIOT para a mesma viagem.
-        if (existingJob && existingJob.phase === 'DOWNLOADING_FILES' && existingJob.codigoIdentificacaoOperacao) {
-            await enqueueCiotEmissionJob({ ciotEmissionJobId: existingJob.id });
+        const pdfJob = existingJob?.phase === 'DOWNLOADING_FILES' && existingJob.codigoIdentificacaoOperacao ? existingJob : null;
+        const retryJob = existingJob && ['FAILED', 'PENDING_RECONCILIATION'].includes(existingJob.phase) ? existingJob : null;
+        const jobEmitterId = getCiotJobEmitterId((pdfJob ?? retryJob)?.requestData);
+        const fiscalEmitter = manifest.fiscalEmitter && (!jobEmitterId || jobEmitterId === manifest.fiscalEmitter.id)
+            ? manifest.fiscalEmitter
+            : await resolveCiotFiscalEmitter(manifest, jobEmitterId);
+        if (fiscalEmitter && !isAdmin && fiscalEmitter.hubId !== null && fiscalEmitter.hubId !== req.user!.hubId) {
+            throw new AppError('Emitente fiscal não autorizado para este hub.', 403);
+        }
+        // O CIOT já existe no provedor e só falta arquivar o PDF. Retoma o mesmo job e a mesma operação.
+        if (pdfJob) {
+            if (!fiscalEmitter) throw new AppError('Emitente do CIOT não encontrado para arquivamento do PDF.', 400);
+            await enqueueCiotEmissionJob({ ciotEmissionJobId: pdfJob.id });
             return res.status(202).json({
                 success: true,
-                data: existingJob,
+                data: pdfJob,
                 message: 'CIOT já emitido no provedor. Retomando o arquivamento do PDF.',
             });
         }
-
-        const fiscalEmitter = manifest.fiscalEmitterId != null ? manifest.fiscalEmitter : await prisma.fiscalEmitter.findFirst({
-            where: { hubId: manifest.hubId ?? undefined, active: true },
-            orderBy: [{ defaultForHub: 'desc' }, { updatedAt: 'desc' }],
-            include: { person: true },
-        });
         if (!fiscalEmitter?.person) throw new AppError('Defina um emitente fiscal ativo com pessoa e endereço para o CIOT.', 400);
-        const environment = fiscalEmitter.efreteEnvironment === 'PRODUCAO' ? 'producao' : 'homologacao';
-        if (!isEfreteCredentialsConfigured(environment)) throw new AppError('Configure as credenciais eFrete do ambiente do emitente antes de emitir o CIOT.', 503);
+        const efreteEnvironment = retryJob?.environment === 'PRODUCAO' || retryJob?.environment === 'HOMOLOGACAO'
+            ? retryJob.environment
+            : fiscalEmitter.efreteEnvironment;
+        const environment = normalizeEfreteEnvironment(efreteEnvironment);
+        if (!isEfreteCredentialsConfigured({ ...fiscalEmitter, efreteEnvironment })) throw new AppError('Configure as credenciais eFrete do ambiente do emitente antes de emitir o CIOT.', 503);
         const emitterDocument = fiscalEmitter.person.document.replace(/\D/g, '');
         let contratanteDocument: string;
         try {
@@ -1815,14 +1823,14 @@ router.post('/:id/emit-ciot', authenticate, authorize('ADMIN', 'HUB'), async (re
             await prisma.manifest.update({ where: { id }, data: { ciotTipoViagemOverride: body.tipoViagemOverride } });
         }
 
-        const requestData: StoredCiotRequestData = { ...body.requestData, composicaoVeicular, contratantesCargaFracionada };
+        const requestData: StoredCiotRequestData = { ...body.requestData, composicaoVeicular, contratantesCargaFracionada, fiscalEmitterId: fiscalEmitter.id };
 
         let job: { id: string };
-        if (existingJob && ['FAILED', 'PENDING_RECONCILIATION'].includes(existingJob.phase)) {
+        if (retryJob) {
             // Retry da mesma tentativa — reusa o idOperacaoCliente (mesma linha, não cria nova).
             job = await prisma.ciotEmissionJob.update({
-                where: { id: existingJob.id },
-                data: { tipoViagem, requestData: requestData as object, phase: 'QUEUED', attemptCount: 0, lastError: null },
+                where: { id: retryJob.id },
+                data: { tipoViagem, requestData: requestData as object, environment: efreteEnvironment, phase: 'QUEUED', attemptCount: 0, lastError: null },
             });
         } else {
             const suffix = (await prisma.ciotEmissionJob.count({ where: { manifestId: id } })) + 1;
@@ -1832,7 +1840,7 @@ router.post('/:id/emit-ciot', authenticate, authorize('ADMIN', 'HUB'), async (re
                     idOperacaoCliente: `CIOT-${id}-${suffix}`,
                     tipoViagem,
                     requestData: requestData as object,
-                    environment: fiscalEmitter.efreteEnvironment ?? 'HOMOLOGACAO',
+                    environment: efreteEnvironment,
                 },
             });
         }
@@ -1859,12 +1867,15 @@ router.post('/:id/cancel-ciot-trip', authenticate, authorize('ADMIN'), async (re
         const ciotDoc = await prisma.manifestFiscalDocument.findFirst({
             where: { manifestId: id, documentType: 'CIOT', status: 'AUTHORIZED' },
             orderBy: { createdAt: 'desc' },
+            include: { manifest: { select: { fiscalEmitterId: true, hubId: true } } },
         });
         if (!ciotDoc?.number) throw new AppError('Nenhum CIOT autorizado encontrado para este manifesto.', 404);
 
         const job = await prisma.ciotEmissionJob.findFirst({ where: { manifestId: id, phase: 'DONE' }, orderBy: { createdAt: 'desc' } });
 
-        await cancelarCiot(ciotDoc.number, justificativa, ciotDoc.environment ?? job?.environment ?? null);
+        const emitter = await resolveCiotFiscalEmitter(ciotDoc.manifest, ciotDoc.fiscalEmitterId ?? getCiotJobEmitterId(job?.requestData));
+        if (!emitter) throw new AppError('Emitente do CIOT não encontrado para cancelamento.', 400);
+        await cancelarCiot(ciotDoc.number, justificativa, emitter, ciotDoc.environment ?? job?.environment ?? null);
         await prisma.manifestFiscalDocument.update({
             where: { id: ciotDoc.id },
             data: { status: 'CANCELLED', cancelledAt: new Date(), statusReason: justificativa },

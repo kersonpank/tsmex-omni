@@ -4,6 +4,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import axios from 'axios';
 import prisma from '../lib/prisma.js';
+import { sealSecret } from '../lib/secretBox.js';
 import { AppError, errorHandler } from '../middleware/errorHandler.js';
 
 const manifestId = '11111111-1111-4111-8111-111111111111';
@@ -66,6 +67,7 @@ before(async () => {
     stub(prisma.manifest, 'update', async () => { manifestWrites += 1; return manifest; });
     stub(prisma.manifestFiscalDocument, 'findFirst', async () => null);
     stub(prisma.manifestFiscalDocument, 'findMany', async () => []);
+    stub(prisma.manifestStop, 'findMany', async () => []);
     stub(prisma.orderLeg, 'findMany', async () => []);
     stub(prisma.order, 'findMany', async () => []);
     stub(prisma.person, 'findUnique', async () => holderPerson);
@@ -99,7 +101,7 @@ beforeEach(() => {
         origin: 'São Paulo/SP', destination: 'São Paulo/SP', originCityIbgeCode: '3550308', destinationCityIbgeCode: '3550308',
         vehicleType: { id: 'vehicle-type-id', active: true }, tripStops: [], legs: [{ order: { demand: { nfNumber: '123', nfValue: 100, weight: 1000 } } }], _count: { legs: 1 },
         plannedDepartureAt: new Date(Date.now() + 3600000), plannedArrivalAt: new Date(Date.now() + 7200000),
-        fiscalEmitter: { efreteEnvironment: 'HOMOLOGACAO', rntrc: '12345678', person: { ...person(), document: emitterDocument, legalName: 'Emitente de teste', stateRegistration: '110042490114' } },
+        fiscalEmitter: { id: 'emitter-id', hubId: 'hub-id', efreteEnvironment: 'HOMOLOGACAO', efreteUser: null, efretePasswordEncrypted: null, rntrc: '12345678', person: { ...person(), document: emitterDocument, legalName: 'Emitente de teste', stateRegistration: '110042490114' } },
         link: { id: 'link-id', userId: 'link-user-id', personId: 'link-person-id', document: '48384601000171', approvalStatus: 'APPROVED', rntrc: '12345678', carrierType: 'ETC', person: person() },
         driver: { id: 'driver-id', name: 'Motorista de teste', phone: '11999998888', linkId: 'link-id', active: true, cnhNumber: '12345678901', birthDate: new Date('1980-01-01'), person: person(), carriers: [] },
         driverAssignments: [], vehicleAssignments: [{ slot: 0, vehicleUnit: unit() }],
@@ -309,6 +311,7 @@ it('deriva composição falsa para Truck ignorando true enviado pelo cliente', a
     assert.equal((await request(body)).status, 418);
     assert.equal(createdJobs.length, 1);
     assert.equal(createdJobs[0].requestData.composicaoVeicular, false);
+    assert.equal(createdJobs[0].requestData.fiscalEmitterId, 'emitter-id');
     assert.equal(updatedJobs.length, 0);
 });
 
@@ -319,6 +322,39 @@ it('deriva composição verdadeira do cavalo e implemento ignorando false enviad
     assert.equal(createdJobs.length, 1);
     assert.equal(createdJobs[0].requestData.composicaoVeicular, true);
     assert.equal(updatedJobs.length, 0);
+});
+
+it('passa o preflight com credenciais do emitente e só grava seu ID no job', async () => {
+    const keys = ['FISCAL_SECRET_KEY', 'EFRETE_USUARIO', 'EFRETE_SENHA', 'EFRETE_HOMOLOGACAO_USUARIO', 'EFRETE_HOMOLOGACAO_SENHA'] as const;
+    const previous = keys.map((key) => [key, process.env[key]] as const);
+    try {
+        for (const key of keys) delete process.env[key];
+        process.env.FISCAL_SECRET_KEY = 'manifest-ciot-test-fiscal-key';
+        manifest.fiscalEmitter.efreteUser = 'emitente-local';
+        manifest.fiscalEmitter.efretePasswordEncrypted = sealSecret('credencial-local');
+        assert.equal((await request(requestBody())).status, 418);
+        assert.equal(createdJobs[0].requestData.fiscalEmitterId, 'emitter-id');
+        const storedJob = JSON.stringify(createdJobs[0]);
+        assert.doesNotMatch(storedJob, /emitente-local|credencial-local|efretePassword/);
+        assert.ok(!storedJob.includes(manifest.fiscalEmitter.efretePasswordEncrypted));
+    } finally {
+        for (const [key, value] of previous) {
+            if (value === undefined) delete process.env[key]; else process.env[key] = value;
+        }
+    }
+});
+
+it('impede HUB de emitir com um emitente de outro hub atribuído à viagem', async () => {
+    const original = prisma.user.findUnique;
+    try {
+        prisma.user.findUnique = (async () => ({ id: 'hub-user', active: true, roles: ['HUB'], hubId: manifest.hubId })) as unknown as typeof prisma.user.findUnique;
+        manifest.fiscalEmitter.hubId = 'outro-hub';
+        const response = await request(requestBody());
+        assert.equal(response.status, 403);
+        assert.deepEqual(createdJobs, []);
+    } finally {
+        prisma.user.findUnique = original;
+    }
 });
 
 it('rejeita viagem sem NF-e numerada antes de enfileirar', async () => {

@@ -1,5 +1,5 @@
 import { sealSecret } from '../lib/secretBox.js';
-import { resolveMatrizCnpj } from '../services/efrete/efreteConfig.js';
+import { getEfreteIntegratorConfig, normalizeEfreteEnvironment, resolveMatrizCnpj } from '../services/efrete/efreteConfig.js';
 import { integratorPersonReady } from '../services/efrete/ensureEfreteIntegratorPerson.js';
 import crypto from 'crypto';
 import { Router, Response, NextFunction } from 'express';
@@ -18,7 +18,6 @@ import { getObjectDownloadUrl } from '../lib/objectStorage.js';
 import { isAcbrCredentialsConfigured } from '../services/acbr/acbrConfig.js';
 import { putAcbrEmpresaCertificado, syncFiscalEmitterToAcbr } from '../services/acbr/acbrEmpresa.js';
 import { buildAcbrRuntimeDiagnostics } from '../services/acbr/acbrDiagnostics.js';
-import { normalizeEfreteEnvironment, resolveEfreteCredentials } from '../services/efrete/efreteConfig.js';
 import { runEfreteDiagnostics } from '../services/efrete/efreteDiagnostics.js';
 import { getCteCfopOption, getCteCstRule } from '../services/fiscal/cteTaxRules.js';
 import { CertificateInfoError, readPkcs12Info } from '../services/fiscal/certificateInfo.js';
@@ -104,6 +103,8 @@ const fiscalEmitterShape = z.object({
     confirmProductionNumbering: z.boolean().optional(),
     /** Ambiente e-Frete para CIOT, independente do ACBr. */
     efreteEnvironment: z.enum(['HOMOLOGACAO', 'PRODUCAO']).optional(),
+    efreteUser: nullableTrimmed(120),
+    efretePassword: z.string().max(200).optional(),
     provider: z.enum(['SIMULATED', 'ACBR', 'NUVEM_FISCAL', 'FOCUS_NFE', 'TECNOSPEED', 'PLUGNOTAS', 'OTHER']).optional(),
     providerEmitterId: z.string().max(256).nullable().optional(),
     providerStatus: z.enum(['NOT_CONFIGURED', 'PENDING', 'READY', 'ERROR']).optional(),
@@ -157,10 +158,14 @@ export function assertProductionNumberingChange(
     }
 }
 
-/** Separa a senha AT&M (cifrada com sealSecret) do restante; vazia não altera o valor gravado. */
-function splitAtmPassword<T extends { atmPassword?: string }>(data: T): { rest: Omit<T, 'atmPassword'>; atmPasswordEncrypted?: string } {
-    const { atmPassword, ...rest } = data;
-    return atmPassword && atmPassword.trim() ? { rest, atmPasswordEncrypted: sealSecret(atmPassword) } : { rest };
+/** Cifra as senhas recebidas. Se vazias ou ausentes, mantém os valores gravados. */
+function sealEmitterPasswords<T extends { atmPassword?: string; efretePassword?: string }>(data: T) {
+    const { atmPassword, efretePassword, ...rest } = data;
+    return {
+        ...rest,
+        ...(atmPassword?.trim() ? { atmPasswordEncrypted: sealSecret(atmPassword) } : {}),
+        ...(efretePassword?.trim() ? { efretePasswordEncrypted: sealSecret(efretePassword) } : {}),
+    };
 }
 
 function refineFiscalEmitterCteTax(
@@ -208,6 +213,7 @@ async function toPublicEmitter(emitter: any, precomputedCheckpoint?: Map<string,
         certificatePasswordEncrypted: _secret,
         certificateStorageKey: _storageKey,
         atmPasswordEncrypted: _atmSecret,
+        efretePasswordEncrypted: _efreteSecret,
         ...safe
     } = emitter;
 
@@ -223,6 +229,7 @@ async function toPublicEmitter(emitter: any, precomputedCheckpoint?: Map<string,
     return {
         ...safe,
         hasAtmPassword: Boolean(_atmSecret),
+        hasEfretePassword: Boolean(_efreteSecret),
         logoUrl: await resolveStoredLogoUrl(safe.logoUrl ?? null, safe.logoStorageKey ?? null),
         distribuicaoNfeCheckpoint,
         readiness: buildFiscalEmitterReadiness({
@@ -302,9 +309,9 @@ router.get('/efrete-status', authenticate, authorize('ADMIN', 'HUB'), async (req
     let configured = false;
     let integratorCnpjMasked: string | null = null;
     try {
-        const creds = resolveEfreteCredentials(environment);
+        const { integradorCnpj } = getEfreteIntegratorConfig(environment);
         configured = true;
-        const cnpj = (creds.integradorCnpj ?? '').replace(/\D/g, '');
+        const cnpj = (integradorCnpj ?? '').replace(/\D/g, '');
         if (cnpj.length === 14) integratorCnpjMasked = `${cnpj.slice(0, 8)}/****-**`;
     } catch {
         configured = false;
@@ -319,10 +326,12 @@ router.get('/efrete-status', authenticate, authorize('ADMIN', 'HUB'), async (req
 
 router.get('/:id/efrete-diagnostics', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-        const emitter = await prisma.fiscalEmitter.findUnique({ where: { id: String(req.params.id) }, select: { efreteEnvironment: true } });
+        const emitter = await prisma.fiscalEmitter.findUnique({
+            where: { id: String(req.params.id) },
+            select: { id: true, efreteEnvironment: true, efreteUser: true, efretePasswordEncrypted: true },
+        });
         if (!emitter) throw new AppError('Emitente credenciado não encontrado', 404);
-        const environment = emitter.efreteEnvironment === 'PRODUCAO' ? 'producao' : 'homologacao';
-        res.json({ success: true, data: await runEfreteDiagnostics(environment) });
+        res.json({ success: true, data: await runEfreteDiagnostics(emitter) });
     } catch (error) {
         next(error);
     }
@@ -383,11 +392,9 @@ router.post('/', authenticate, authorize('ADMIN'), async (req: AuthRequest, res:
         assertProductionNumberingChange({ environment: 'HOMOLOGACAO', lastCteNumber: 0, lastMdfeNumber: 0, cteSeries: 1, mdfeSeries: 1 }, data);
 
         const { provider, providerEmitterId, providerStatus, confirmProductionNumbering: _confirm, ...restCreateRaw } = data;
-        const { rest: restCreate, atmPasswordEncrypted } = splitAtmPassword(restCreateRaw);
         const emitter = await prisma.fiscalEmitter.create({
             data: {
-                ...restCreate,
-                ...(atmPasswordEncrypted ? { atmPasswordEncrypted } : {}),
+                ...sealEmitterPasswords(restCreateRaw),
                 provider: provider ?? 'SIMULATED',
                 providerEmitterId: providerEmitterId ?? null,
                 providerStatus: providerStatus ?? (provider === 'ACBR' ? 'PENDING' : 'NOT_CONFIGURED'),
@@ -432,10 +439,9 @@ router.patch('/:id', authenticate, authorize('ADMIN'), async (req: AuthRequest, 
         assertProductionNumberingChange(current, data);
 
         const { confirmProductionNumbering: _confirm, ...withoutConfirm } = data;
-        const { rest: patchData, atmPasswordEncrypted } = splitAtmPassword(withoutConfirm);
         const emitter = await prisma.fiscalEmitter.update({
             where: { id },
-            data: { ...patchData, ...(atmPasswordEncrypted ? { atmPasswordEncrypted } : {}) },
+            data: sealEmitterPasswords(withoutConfirm),
             include: { person: true, hub: true },
         });
         const acbrExtra = await trySyncAcbrEmitter(emitter.id);

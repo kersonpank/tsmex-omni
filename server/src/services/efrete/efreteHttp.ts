@@ -31,6 +31,20 @@ export interface EfreteRequestInit {
     query?: Record<string, string | number | undefined>;
     environment?: EfreteEnvironment;
     timeoutMs?: number;
+    sensitiveValues?: readonly string[];
+}
+
+function redact(value: unknown, sensitiveValues: readonly string[] = []): string | undefined {
+    if (typeof value !== 'string') return undefined;
+    let redacted = value;
+    const forms = sensitiveValues.filter(Boolean).flatMap((secret) => {
+        const formEncoded = new URLSearchParams({ s: secret }).toString().slice(2);
+        return [secret, JSON.stringify(secret).slice(1, -1), formEncoded, formEncoded.replace(/\+/g, '%20')];
+    });
+    for (const secret of [...new Set(forms)].sort((a, b) => b.length - a.length)) {
+        redacted = redacted.replaceAll(secret, '***');
+    }
+    return redacted;
 }
 
 export async function efreteFetchJson<T extends EfreteEnvelope = EfreteEnvelope>(init: EfreteRequestInit): Promise<T> {
@@ -48,6 +62,7 @@ export async function efreteFetchJson<T extends EfreteEnvelope = EfreteEnvelope>
     const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), effectiveTimeoutMs);
 
     let res: Response;
+    let text: string;
     try {
         res = await fetch(url, {
             method: init.method,
@@ -55,40 +70,36 @@ export async function efreteFetchJson<T extends EfreteEnvelope = EfreteEnvelope>
             body: init.method === 'POST' ? JSON.stringify(init.body ?? {}) : undefined,
             signal: controller.signal,
         });
+        text = await res.text();
     } catch (err) {
         if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
             throw new EfreteApiError(`eFrete ${path}: timeout após ${effectiveTimeoutMs}ms aguardando resposta.`);
         }
-        throw err;
+        throw new EfreteApiError(`eFrete ${path}: falha de comunicação.`);
     } finally {
         clearTimeout(timer);
     }
 
-    const text = await res.text();
     let json: unknown;
     try {
         json = text ? JSON.parse(text) : {};
     } catch {
-        throw new EfreteApiError(`eFrete ${path}: resposta não-JSON (HTTP ${res.status}): ${text.slice(0, 400)}`, {
+        throw new EfreteApiError(`eFrete ${path}: resposta não-JSON (HTTP ${res.status}): ${redact(text, init.sensitiveValues)?.slice(0, 400)}`, {
             httpStatus: res.status,
         });
     }
 
-    if (!res.ok) {
-        const env = json as EfreteEnvelope;
-        throw new EfreteApiError(`eFrete ${path} HTTP ${res.status}: ${env.Excecao?.Mensagem ?? text.slice(0, 400)}`, {
+    const envelope = json as EfreteEnvelope | null;
+    if (!res.ok || envelope?.Sucesso === false) {
+        const excecaoMensagem = redact(envelope?.Excecao?.Mensagem, init.sensitiveValues);
+        const excecaoCodigo = redact(envelope?.Excecao?.Codigo, init.sensitiveValues);
+        const details = excecaoMensagem ?? (res.ok
+            ? 'requisição não teve sucesso (Sucesso: false)'
+            : redact(text, init.sensitiveValues)?.slice(0, 400));
+        throw new EfreteApiError(`eFrete ${path}${res.ok ? '' : ` HTTP ${res.status}`}: ${details}`, {
             httpStatus: res.status,
-            excecaoCodigo: env.Excecao?.Codigo,
-            excecaoMensagem: env.Excecao?.Mensagem,
-        });
-    }
-
-    const envelope = json as EfreteEnvelope;
-    if (envelope.Sucesso === false) {
-        throw new EfreteApiError(`eFrete ${path}: ${envelope.Excecao?.Mensagem ?? 'requisição não teve sucesso (Sucesso: false)'}`, {
-            httpStatus: res.status,
-            excecaoCodigo: envelope.Excecao?.Codigo,
-            excecaoMensagem: envelope.Excecao?.Mensagem,
+            excecaoCodigo,
+            excecaoMensagem,
         });
     }
 

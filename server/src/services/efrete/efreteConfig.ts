@@ -1,6 +1,11 @@
+import type { FiscalEmitter } from '@prisma/client';
+import { openSecret } from '../../lib/secretBox.js';
 import { digits } from './efreteUtil.js';
 
 export type EfreteEnvironment = 'homologacao' | 'producao';
+export type EfreteEmitter = Pick<FiscalEmitter, 'id' | 'efreteEnvironment' | 'efreteUser' | 'efretePasswordEncrypted'>;
+/** O ambiente avulso é usado pelo diagnóstico de conectividade do deploy. */
+export type EfreteCredentialSource = EfreteEmitter | EfreteEnvironment;
 
 export function normalizeEfreteEnvironment(env?: string | null): EfreteEnvironment {
     const raw = env?.trim().toLowerCase();
@@ -16,11 +21,14 @@ export function getEfreteApiBaseUrl(env?: EfreteEnvironment | string): string {
     return resolved === 'producao' ? 'https://sistema.efrete.com.br' : 'https://dev.efrete.com.br';
 }
 
-export interface EfreteCredentials {
-    usuario: string;
-    senha: string;
+interface EfreteIntegratorConfig {
     integrador: string;
     integradorCnpj?: string;
+}
+
+export interface EfreteCredentials extends EfreteIntegratorConfig {
+    usuario: string;
+    senha: string;
 }
 
 export interface EfreteConfigContext extends EfreteCredentials {
@@ -36,38 +44,47 @@ export interface EfreteConfigContext extends EfreteCredentials {
     };
 }
 
-export function resolveEfreteCredentials(env?: EfreteEnvironment | string): EfreteCredentials {
-    const resolved = normalizeEfreteEnvironment(env ?? getEfreteEnvironment());
-    if (resolved === 'producao') {
-        const usuario = process.env.EFRETE_PRODUCAO_USUARIO?.trim();
-        const senha = process.env.EFRETE_PRODUCAO_SENHA?.trim();
-        const integrador = process.env.EFRETE_PRODUCAO_INTEGRADOR?.trim();
-        const integradorCnpj = process.env.EFRETE_PRODUCAO_INTEGRADOR_CNPJ?.trim();
-        if (!usuario || !senha || !integrador) {
-            throw new Error(
-                'Credenciais da eFrete para PRODUCAO não configuradas (EFRETE_PRODUCAO_USUARIO, EFRETE_PRODUCAO_SENHA, EFRETE_PRODUCAO_INTEGRADOR).',
-            );
-        }
-        return { usuario, senha, integrador, ...(integradorCnpj ? { integradorCnpj } : {}) };
-    }
-
-    const usuario = process.env.EFRETE_HOMOLOGACAO_USUARIO?.trim() || process.env.EFRETE_USUARIO?.trim();
-    const senha = process.env.EFRETE_HOMOLOGACAO_SENHA?.trim() || process.env.EFRETE_SENHA?.trim();
-    const integrador = process.env.EFRETE_HOMOLOGACAO_INTEGRADOR?.trim() || process.env.EFRETE_INTEGRADOR?.trim();
-    const integradorCnpj =
-        process.env.EFRETE_HOMOLOGACAO_INTEGRADOR_CNPJ?.trim() || process.env.EFRETE_INTEGRADOR_CNPJ?.trim();
-
-    if (!usuario || !senha || !integrador) {
-        throw new Error(
-            'Credenciais da eFrete para HOMOLOGACAO não configuradas (EFRETE_HOMOLOGACAO_USUARIO ou EFRETE_USUARIO, EFRETE_HOMOLOGACAO_SENHA, EFRETE_HOMOLOGACAO_INTEGRADOR).',
-        );
-    }
-    return { usuario, senha, integrador, ...(integradorCnpj ? { integradorCnpj } : {}) };
+export function getEfreteCredentialEnvironment(source: EfreteCredentialSource): EfreteEnvironment {
+    return typeof source === 'string' ? source : normalizeEfreteEnvironment(source.efreteEnvironment);
 }
 
-export function resolveEfreteConfig(env?: EfreteEnvironment | string): EfreteConfigContext {
-    const resolved = normalizeEfreteEnvironment(env ?? getEfreteEnvironment());
-    const creds = resolveEfreteCredentials(resolved);
+function readEnvironmentSetting(environment: EfreteEnvironment, key: 'USUARIO' | 'SENHA' | 'INTEGRADOR' | 'INTEGRADOR_CNPJ'): string | undefined {
+    return process.env[`EFRETE_${environment.toUpperCase()}_${key}`]?.trim()
+        || (environment === 'homologacao' ? process.env[`EFRETE_${key}`]?.trim() : undefined);
+}
+
+export function getEfreteIntegratorConfig(environment: EfreteEnvironment): EfreteIntegratorConfig {
+    const integrador = readEnvironmentSetting(environment, 'INTEGRADOR');
+    if (!integrador) {
+        throw new Error(`Integrador da eFrete para ${environment.toUpperCase()} não configurado no servidor.`);
+    }
+    const integradorCnpj = readEnvironmentSetting(environment, 'INTEGRADOR_CNPJ');
+    return { integrador, ...(integradorCnpj ? { integradorCnpj } : {}) };
+}
+
+export function getEfreteCredentials(source: EfreteCredentialSource): EfreteCredentials {
+    const environment = getEfreteCredentialEnvironment(source);
+    const integrator = getEfreteIntegratorConfig(environment);
+    const emitter = typeof source === 'string' ? undefined : source;
+    const emitterUser = emitter?.efreteUser?.trim();
+    if (emitterUser && emitter?.efretePasswordEncrypted) {
+        const senha = openSecret(emitter.efretePasswordEncrypted);
+        if (!senha) throw new Error('Senha da eFrete do emitente não configurada.');
+        return { usuario: emitterUser, senha, ...integrator };
+    }
+
+    const usuario = readEnvironmentSetting(environment, 'USUARIO');
+    const senha = readEnvironmentSetting(environment, 'SENHA');
+    if (!usuario || !senha) {
+        throw new Error(`Usuário e senha da eFrete para ${environment.toUpperCase()} não configurados.`);
+    }
+    console.warn('[e-Frete] Usando credenciais de fallback do servidor.', { environment, fiscalEmitterId: emitter?.id });
+    return { usuario, senha, ...integrator };
+}
+
+export function resolveEfreteConfig(source: EfreteCredentialSource): EfreteConfigContext {
+    const resolved = getEfreteCredentialEnvironment(source);
+    const creds = getEfreteCredentials(source);
     return {
         environment: resolved,
         baseUrl: getEfreteApiBaseUrl(resolved),
@@ -85,10 +102,10 @@ export function resolveEfreteConfig(env?: EfreteEnvironment | string): EfreteCon
     };
 }
 
-export function isEfreteCredentialsConfigured(env?: EfreteEnvironment | string): boolean {
+export function isEfreteCredentialsConfigured(emitter: EfreteEmitter): boolean {
     try {
-        const creds = resolveEfreteCredentials(env);
-        return Boolean(creds.usuario && creds.senha && creds.integrador);
+        getEfreteCredentials(emitter);
+        return true;
     } catch {
         return false;
     }
@@ -102,8 +119,7 @@ export function isEfreteCredentialsConfigured(env?: EfreteEnvironment | string):
 export function resolveMatrizCnpj(fiscalEmitterCnpj: string, env?: EfreteEnvironment | string): string {
     const resolved = normalizeEfreteEnvironment(env ?? getEfreteEnvironment());
     if (resolved === 'homologacao') {
-        const cnpj =
-            process.env.EFRETE_HOMOLOGACAO_INTEGRADOR_CNPJ?.trim() || process.env.EFRETE_INTEGRADOR_CNPJ?.trim();
+        const cnpj = readEnvironmentSetting(resolved, 'INTEGRADOR_CNPJ');
         if (cnpj) {
             const normalized = digits(cnpj);
             if (normalized.length !== 14) throw new Error('CNPJ do integrador eFrete inválido: configure 14 dígitos em EFRETE_HOMOLOGACAO_INTEGRADOR_CNPJ.');
@@ -129,9 +145,4 @@ export function resolveCiotContratante<T extends { document: string }>(
         throw new Error('Cadastre a pessoa do CNPJ do integrador eFrete com razão social e endereço completos para o CIOT em homologação.');
     }
     return integradorPerson;
-}
-
-export function getEfreteCredentials(env?: EfreteEnvironment | string): { usuario: string; senha: string; integrador: string } {
-    const creds = resolveEfreteCredentials(env);
-    return { usuario: creds.usuario, senha: creds.senha, integrador: creds.integrador };
 }

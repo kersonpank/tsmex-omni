@@ -1,4 +1,4 @@
-import { getEfreteApiBaseUrl, resolveEfreteConfig, type EfreteEnvironment } from './efreteConfig.js';
+import { getEfreteApiBaseUrl, getEfreteCredentialEnvironment, resolveEfreteConfig, type EfreteCredentialSource } from './efreteConfig.js';
 import { getEfreteToken } from './efreteAuth.js';
 import { EfreteApiError } from './efreteHttp.js';
 
@@ -18,18 +18,19 @@ export interface EfreteDiagnosticsDeps {
 }
 
 export async function runEfreteDiagnostics(
-    environment: EfreteEnvironment,
+    source: EfreteCredentialSource,
     deps: EfreteDiagnosticsDeps = {},
 ): Promise<EfreteDiagnostics> {
+    const environment = getEfreteCredentialEnvironment(source);
     const upper = environment === 'producao' ? 'PRODUCAO' : 'HOMOLOGACAO';
     const baseUrl = getEfreteApiBaseUrl(environment);
     try {
-        (deps.resolveConfig ?? resolveEfreteConfig)(environment);
+        (deps.resolveConfig ?? resolveEfreteConfig)(source);
     } catch {
         return { provider: 'EFRETE', environment: upper, configured: false, authentication: 'ERROR', baseUrl, errorCode: 'NOT_CONFIGURED', message: 'Credenciais eFrete não configuradas.' };
     }
     try {
-        await (deps.login ?? getEfreteToken)(environment);
+        await (deps.login ?? getEfreteToken)(source);
         return { provider: 'EFRETE', environment: upper, configured: true, authentication: 'OK', baseUrl };
     } catch (error) {
         const code = error instanceof EfreteApiError && error.excecaoCodigo ? error.excecaoCodigo : 'AUTHENTICATION_FAILED';

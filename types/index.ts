@@ -225,6 +225,8 @@ export interface FiscalEmitter {
     environment: FiscalEnvironment;
     /** Ambiente e-Frete usado exclusivamente por CIOT. */
     efreteEnvironment: FiscalEnvironment;
+    efreteUser?: string | null;
+    hasEfretePassword?: boolean;
     provider: FiscalProvider;
     providerEmitterId?: string | null;
     providerStatus: FiscalProviderStatus;

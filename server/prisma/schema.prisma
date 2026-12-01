@@ -1251,6 +1251,8 @@ model FiscalEmitter {
   mdfeCargoTotalsSource  MdfeCargoTotalsSource  @default(TRIP_COUNTER)
   environment      FiscalEnvironment @default(HOMOLOGACAO)
   efreteEnvironment FiscalEnvironment @default(HOMOLOGACAO)
+  efreteUser        String?
+  efretePasswordEncrypted String? @db.Text
 
   provider          FiscalProvider       @default(SIMULATED)
   providerEmitterId String?
