@@ -32,16 +32,6 @@ const Login: React.FC = () => {
         }
     };
 
-    const fillCredentials = (role: 'admin' | 'client' | 'link') => {
-        const credentials = {
-            admin: { email: 'admin@tsmex.com', password: 'admin123' },
-            client: { email: 'cliente@exemplo.com', password: 'cliente123' },
-            link: { email: 'motorista@exemplo.com', password: 'link123' },
-        };
-        setEmail(credentials[role].email);
-        setPassword(credentials[role].password);
-    };
-
     return (
         <div className="relative flex min-h-screen items-center justify-center bg-gradient-to-br from-tower-50 to-brand-100 dark:from-brand-950 dark:to-tower-900">
             <div className="absolute top-4 right-4">
@@ -130,32 +120,6 @@ const Login: React.FC = () => {
                         </Link>
                     </div>
 
-                    {/* Quick login buttons */}
-                    <div className="mt-8 pt-8 border-t border-tower-100 dark:border-tower-700">
-                        <p className="text-xs text-tower-400 dark:text-tower-500 uppercase tracking-wider text-center mb-4">
-                            Acesso Rápido (Teste)
-                        </p>
-                        <div className="grid grid-cols-3 gap-2">
-                            <button
-                                onClick={() => fillCredentials('admin')}
-                                className="py-2 px-3 bg-tower-100 dark:bg-tower-700 hover:bg-tower-200 dark:hover:bg-tower-600 rounded-xl text-xs font-bold text-tower-700 dark:text-tower-300 transition-colors"
-                            >
-                                Admin
-                            </button>
-                            <button
-                                onClick={() => fillCredentials('client')}
-                                className="py-2 px-3 bg-tower-100 dark:bg-tower-700 hover:bg-tower-200 dark:hover:bg-tower-600 rounded-xl text-xs font-bold text-tower-700 dark:text-tower-300 transition-colors"
-                            >
-                                Cliente
-                            </button>
-                            <button
-                                onClick={() => fillCredentials('link')}
-                                className="py-2 px-3 bg-tower-100 dark:bg-tower-700 hover:bg-tower-200 dark:hover:bg-tower-600 rounded-xl text-xs font-bold text-tower-700 dark:text-tower-300 transition-colors"
-                            >
-                                Link
-                            </button>
-                        </div>
-                    </div>
                 </div>
 
                 <p className="text-center text-tower-400 dark:text-tower-500 text-xs uppercase font-bold mt-6 tracking-widest">
