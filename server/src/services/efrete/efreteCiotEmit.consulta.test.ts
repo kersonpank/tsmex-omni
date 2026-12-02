@@ -4,6 +4,8 @@ import { EfreteApiError } from './efreteHttp.js';
 import { clearEfreteTokenCache } from './efreteAuth.js';
 import { consultarStatusCiot, isCiotNotFoundError } from './efreteCiotEmit.js';
 
+const emitter = { id: 'emitter', efreteEnvironment: 'HOMOLOGACAO', efreteUser: null, efretePasswordEncrypted: null } as const;
+
 describe('isCiotNotFoundError — só "inexistente" libera a emissão do CIOT', () => {
     afterEach(() => { delete process.env.EFRETE_CONSULTA_NOT_FOUND_CODES; });
 
@@ -48,9 +50,9 @@ it('consulta por POST JSON versão 1 com matriz e reconhece Operacao.Nao.Localiz
         return new Response(JSON.stringify({ Sucesso: true, Token: 'test-token' }), { status: 200 });
     }) as typeof fetch;
     try {
-        assert.deepEqual(await consultarStatusCiot('op-1', '04949601000104', 'homologacao'), { exists: false });
+        assert.deepEqual(await consultarStatusCiot('op-1', '04949601000104', emitter), { exists: false });
         exists = true;
-        assert.equal((await consultarStatusCiot('op-1', '04949601000104', 'homologacao')).codigoIdentificacaoOperacao, '123');
+        assert.equal((await consultarStatusCiot('op-1', '04949601000104', emitter)).codigoIdentificacaoOperacao, '123');
         assert.equal(seen[0].method, 'POST');
         assert.deepEqual(seen[0].body, { MatrizCNPJ: '04949601000104', IdOperacaoCliente: 'op-1', Integrador: 'integrator', Token: 'test-token', Versao: 1 });
         assert.equal(new URL(seen[0].url).search, '');

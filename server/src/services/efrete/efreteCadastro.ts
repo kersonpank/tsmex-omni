@@ -2,7 +2,7 @@ import type { Driver, Link, Person } from '@prisma/client';
 import { requireSelectedIbge } from '../selectedCity.js';
 import { efreteAuthedPost } from './efreteAuth.js';
 import { digits, normalizeEfreteRntrc, normalizeEfreteAddressNumber, normalizeEfreteCep, splitPhone } from './efreteUtil.js';
-import type { EfreteEnvironment } from './efreteConfig.js';
+import type { EfreteEmitter } from './efreteConfig.js';
 
 async function buildEndereco(person: Person | null | undefined): Promise<Record<string, unknown>> {
     if (!person) throw new Error('Pessoa sem endereço cadastrado — obrigatório para registro na eFrete.');
@@ -26,7 +26,7 @@ interface EfreteGravarResponse {
  * Gravar Motorista — idempotente (existe → atualiza; não existe → cria). Sempre antes de emitir operação.
  * v8.2 MP08 exige endereço no cadastro; o bloco Motorista da operação (AP99) só leva CPF/CNH/celular.
  */
-export async function ensureMotoristaRegistrado(driver: Driver & { person: Person | null }, environment: EfreteEnvironment): Promise<void> {
+export async function ensureMotoristaRegistrado(driver: Driver & { person: Person | null }, emitter: EfreteEmitter): Promise<void> {
     if (!driver.cnhNumber) throw new Error(`Motorista ${driver.name}: CNH obrigatória para registro na eFrete.`);
     if (!driver.birthDate) throw new Error(`Motorista ${driver.name}: data de nascimento obrigatória para registro na eFrete.`);
 
@@ -42,7 +42,7 @@ export async function ensureMotoristaRegistrado(driver: Driver & { person: Perso
                 ? { Telefones: { Celular: { DDD: splitPhone(driver.phone)!.ddd, Numero: splitPhone(driver.phone)!.numero } } }
                 : {}),
         },
-        { versao: 2, environment },
+        { versao: 2, emitter },
     );
 }
 
@@ -63,7 +63,7 @@ export function proprietarioFromLink(link: Link & { person: Person | null }): Ef
 }
 
 /** Gravar Proprietário — RNTRC validado pela ANTT no momento do registro. */
-export async function ensureProprietarioRegistrado(proprietario: EfreteProprietarioInput, environment: EfreteEnvironment): Promise<void> {
+export async function ensureProprietarioRegistrado(proprietario: EfreteProprietarioInput, emitter: EfreteEmitter): Promise<void> {
     if (!proprietario.rntrc) throw new Error(`${proprietario.name}: RNTRC obrigatório para registro de Proprietário na eFrete.`);
 
     await efreteAuthedPost<EfreteGravarResponse>(
@@ -75,7 +75,7 @@ export async function ensureProprietarioRegistrado(proprietario: EfreteProprieta
             RNTRC: normalizeEfreteRntrc(proprietario.rntrc),
             RazaoSocial: proprietario.name,
         },
-        { versao: 4, environment },
+        { versao: 4, emitter },
     );
 }
 
@@ -94,7 +94,7 @@ export interface EfreteVeiculoInput {
  * Gravar Veículo — uma chamada por placa da composição (cavalo e cada reboque).
  * NumeroDeEixos é crítico pro cálculo de piso mínimo ANTT; RENAVAM e RNTRC são obrigatórios por unidade.
  */
-export async function ensureVeiculoRegistrado(unit: EfreteVeiculoInput, environment: EfreteEnvironment): Promise<void> {
+export async function ensureVeiculoRegistrado(unit: EfreteVeiculoInput, emitter: EfreteEmitter): Promise<void> {
     const plate = unit.plate.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 7);
     if (!unit.chassi) throw new Error(`Veículo ${plate}: chassi obrigatório para registro na eFrete.`);
     if (!unit.axles) throw new Error(`Veículo ${plate}: número de eixos obrigatório para registro na eFrete (piso mínimo ANTT).`);
@@ -115,6 +115,6 @@ export async function ensureVeiculoRegistrado(unit: EfreteVeiculoInput, environm
                 TipoRodado: unit.wheelType || 'NaoAplicavel',
             },
         },
-        { versao: 1, environment },
+        { versao: 1, emitter },
     );
 }

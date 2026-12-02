@@ -3,6 +3,8 @@ import { afterEach, describe, it } from 'node:test';
 import { clearEfreteTokenCache } from './efreteAuth.js';
 import { cancelarCiot } from './efreteCiotEmit.js';
 
+const emitter = { id: 'emitter', efreteEnvironment: 'PRODUCAO', efreteUser: null, efretePasswordEncrypted: null } as const;
+
 describe('cancelarCiot v8.2 KP04', () => {
     const originalEnv = { ...process.env };
     const originalFetch = globalThis.fetch;
@@ -24,7 +26,7 @@ describe('cancelarCiot v8.2 KP04', () => {
             return new Response(JSON.stringify({ Sucesso: true, Token: 'test-token' }), { status: 200 });
         }) as typeof fetch;
         clearEfreteTokenCache();
-        await cancelarCiot('CIOT-1', 'Viagem cancelada pela operação.', 'HOMOLOGACAO');
+        await cancelarCiot('CIOT-1', 'Viagem cancelada pela operação.', emitter, 'HOMOLOGACAO');
         assert.equal(seen.origin, 'https://dev.efrete.com.br');
         assert.equal(seen.body.CodigoIdentificacaoOperacao, 'CIOT-1');
         assert.equal(seen.body.Motivo, 'Viagem cancelada pela operação.');
@@ -33,6 +35,6 @@ describe('cancelarCiot v8.2 KP04', () => {
     });
 
     it('recusa cancelamento sem ambiente original conhecido', async () => {
-        await assert.rejects(() => cancelarCiot('CIOT-1', 'Viagem cancelada.', null), /Ambiente original do CIOT desconhecido/);
+        await assert.rejects(() => cancelarCiot('CIOT-1', 'Viagem cancelada.', emitter, null), /Ambiente original do CIOT desconhecido/);
     });
 });

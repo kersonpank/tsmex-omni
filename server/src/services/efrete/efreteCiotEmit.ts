@@ -1,6 +1,6 @@
 import { efreteAuthedGet, efreteAuthedPost } from './efreteAuth.js';
 import type { AdicionarOperacaoTransporteV2Payload } from './efreteCiotMapper.js';
-import type { EfreteEnvironment } from './efreteConfig.js';
+import type { EfreteEmitter } from './efreteConfig.js';
 import { EfreteApiError } from './efreteHttp.js';
 
 interface AdicionarOperacaoTransporteResponse {
@@ -21,10 +21,10 @@ export interface SubmitCiotResult {
 }
 
 /** POST /services/Pef/AdicionarOperacaoTransporteV2 — nunca chamar sem antes checar idempotência via consultarStatusCiot. */
-export async function submitCiotToEfrete(payload: AdicionarOperacaoTransporteV2Payload, environment: EfreteEnvironment): Promise<SubmitCiotResult> {
+export async function submitCiotToEfrete(payload: AdicionarOperacaoTransporteV2Payload, emitter: EfreteEmitter): Promise<SubmitCiotResult> {
     const res = await efreteAuthedPost<AdicionarOperacaoTransporteResponse>(
         '/services/Pef/AdicionarOperacaoTransporteV2',
-        payload as unknown as Record<string, unknown>, { environment },
+        payload as unknown as Record<string, unknown>, { emitter },
     );
     if (!res.CodigoIdentificacaoOperacao) {
         throw new Error('eFrete AdicionarOperacaoTransporteV2: resposta sem CodigoIdentificacaoOperacao.');
@@ -54,14 +54,14 @@ export type EfreteGet = typeof efreteAuthedGet;
  */
 export async function obterCiotPdf(
     codigoIdentificacaoOperacao: string,
-    environment: EfreteEnvironment,
+    emitter: EfreteEmitter,
     documentoViagem?: string,
     post: typeof efreteAuthedPost = efreteAuthedPost,
 ): Promise<string> {
     const res = await post<ObterCiotPdfResponse>(
         '/Services/Pef/ObterOperacaoTransportePdf',
         { CodigoIdentificacaoOperacao: codigoIdentificacaoOperacao, ...(documentoViagem ? { DocumentoViagem: documentoViagem } : {}) },
-        { environment, versao: 1 },
+        { emitter, versao: 1 },
     );
     const pdf = res.Pdf?.trim();
     if (!pdf || !/^[A-Za-z0-9+/]*={0,2}$/.test(pdf) || pdf.length % 4 !== 0) {
@@ -86,11 +86,11 @@ export interface ConsultarCiotResult {
  * `submitCiotToEfrete` (inclusive em retry após timeout): se já existir CIOT pra esse id, reusa
  * em vez de reemitir (evita CIOT duplicado / multa ANTT).
  */
-export async function consultarStatusCiot(idOperacaoCliente: string, matrizCnpj: string, environment: EfreteEnvironment): Promise<ConsultarCiotResult> {
+export async function consultarStatusCiot(idOperacaoCliente: string, matrizCnpj: string, emitter: EfreteEmitter): Promise<ConsultarCiotResult> {
     try {
         const res = await efreteAuthedPost<ConsultarCiotResponse>(
             '/services/Pef/ObterCodigoIdentificacaoOperacaoTransportePorIdOperacaoCliente',
-            { MatrizCNPJ: matrizCnpj, IdOperacaoCliente: idOperacaoCliente }, { environment, versao: 1 },
+            { MatrizCNPJ: matrizCnpj, IdOperacaoCliente: idOperacaoCliente }, { emitter, versao: 1 },
         );
         if (!res.CodigoIdentificacaoOperacao) return { exists: false };
         return { exists: true, codigoIdentificacaoOperacao: res.CodigoIdentificacaoOperacao, estado: res.EstadoCiot, protocoloServico: efreteProtocolo(res.ProtocoloServico) };
@@ -129,12 +129,12 @@ interface CancelarEncerrarResponse {
     Excecao?: { Mensagem?: string; Codigo?: string };
 }
 
-export async function cancelarCiot(codigoIdentificacaoOperacao: string, justificativa: string, environment: string | null): Promise<void> {
+export async function cancelarCiot(codigoIdentificacaoOperacao: string, justificativa: string, emitter: EfreteEmitter, environment: string | null): Promise<void> {
     if (environment !== 'PRODUCAO' && environment !== 'HOMOLOGACAO') throw new Error('Ambiente original do CIOT desconhecido; confira o documento antes de cancelar.');
     await efreteAuthedPost<CancelarEncerrarResponse>('/Services/Pef/CancelarOperacaoTransporte', {
         CodigoIdentificacaoOperacao: codigoIdentificacaoOperacao,
         Motivo: justificativa,
-    }, { versao: 1, environment: environment === 'PRODUCAO' ? 'producao' : 'homologacao' });
+    }, { versao: 1, emitter: { ...emitter, efreteEnvironment: environment } });
 }
 
 /**
@@ -143,6 +143,7 @@ export async function cancelarCiot(codigoIdentificacaoOperacao: string, justific
  */
 export async function encerrarCiot(
     codigoIdentificacaoOperacao: string,
+    emitter: EfreteEmitter,
     environment: string | null,
     pesoCargaKg?: number | null,
     post: typeof efreteAuthedPost = efreteAuthedPost,
@@ -150,12 +151,12 @@ export async function encerrarCiot(
     if (environment !== 'PRODUCAO' && environment !== 'HOMOLOGACAO') throw new Error('Ambiente original do CIOT desconhecido; confira o documento antes de encerrar.');
     if (!pesoCargaKg || pesoCargaKg <= 0) throw new Error('Informe o peso transportado (kg) para encerrar o CIOT: o e-Frete não aceita peso zero.');
     const body = { CodigoIdentificacaoOperacao: codigoIdentificacaoOperacao, PesoCarga: pesoCargaKg };
-    const env = environment === 'PRODUCAO' ? 'producao' : 'homologacao';
+    const operationEmitter = { ...emitter, efreteEnvironment: environment } as const;
     try {
-        await post<CancelarEncerrarResponse>('/Services/Pef/EncerrarOperacaoTransporte', body, { environment: env, versao: 2 });
+        await post<CancelarEncerrarResponse>('/Services/Pef/EncerrarOperacaoTransporte', body, { emitter: operationEmitter, versao: 2 });
     } catch (err) {
         const invalidVersion = err instanceof EfreteApiError && /vers[aã]o inv[aá]lida/i.test(`${err.excecaoMensagem ?? ''} ${err.message}`);
         if (!invalidVersion) throw err;
-        await post<CancelarEncerrarResponse>('/Services/Pef/EncerrarOperacaoTransporte', body, { environment: env, versao: 3 });
+        await post<CancelarEncerrarResponse>('/Services/Pef/EncerrarOperacaoTransporte', body, { emitter: operationEmitter, versao: 3 });
     }
 }

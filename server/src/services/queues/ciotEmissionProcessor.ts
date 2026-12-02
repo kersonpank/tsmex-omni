@@ -1,14 +1,15 @@
 import type { Job } from 'bullmq';
 import { DelayedError } from 'bullmq';
-import { Prisma } from '@prisma/client';
+import { Prisma, type ManifestFiscalDocument } from '@prisma/client';
 import { AppError } from '../../middleware/errorHandler.js';
 import prisma from '../../lib/prisma.js';
 import { EfreteApiError } from '../efrete/efreteHttp.js';
 import { linkVehicleInclude, manifestVehicleAssignmentsInclude } from '../vehicleUnitService.js';
 import { resolveManifestComposition, tractionRntrc, type VehicleUnitParty } from '../vehicleUnitRules.js';
 import { ensureMotoristaRegistrado, ensureProprietarioRegistrado, ensureVeiculoRegistrado, proprietarioFromLink } from '../efrete/efreteCadastro.js';
-import { submitCiotToEfrete, consultarStatusCiot } from '../efrete/efreteCiotEmit.js';
-import { obterCiotPdf } from '../efrete/efreteCiotEmit.js';
+import { submitCiotToEfrete, consultarStatusCiot, obterCiotPdf } from '../efrete/efreteCiotEmit.js';
+import type { EfreteEmitter } from '../efrete/efreteConfig.js';
+import { getCiotJobEmitterId, resolveCiotFiscalEmitter } from '../efrete/ciotFiscalEmitter.js';
 import { buildCiotPayload } from '../efrete/efreteCiotMapper.js';
 import { buildCiotEmissionInputForJob } from './ciotEmissionJobInput.js';
 import { uploadBase64Object } from '../../lib/objectStorage.js';
@@ -57,6 +58,7 @@ export interface CiotEmissionProcessorDeps {
     prisma: {
         ciotEmissionJob: Pick<typeof prisma.ciotEmissionJob, 'findUniqueOrThrow' | 'update'>;
         manifest: Pick<typeof prisma.manifest, 'findUniqueOrThrow'>;
+        fiscalEmitter: Pick<typeof prisma.fiscalEmitter, 'findUnique' | 'findFirst'>;
         manifestFiscalDocument: Pick<typeof prisma.manifestFiscalDocument, 'create'> & Partial<Pick<typeof prisma.manifestFiscalDocument, 'findFirst' | 'update'>>;
         /** Endereço do responsável RNTRC para o Gravar Proprietário. */
         person?: Pick<typeof prisma.person, 'findUnique'>;
@@ -75,6 +77,7 @@ export const defaultCiotEmissionProcessorDeps: CiotEmissionProcessorDeps = {
     prisma: {
         ciotEmissionJob: prisma.ciotEmissionJob,
         manifest: prisma.manifest,
+        fiscalEmitter: prisma.fiscalEmitter,
         manifestFiscalDocument: prisma.manifestFiscalDocument,
         person: prisma.person,
     },
@@ -124,10 +127,31 @@ async function markPendingReconciliation(deps: CiotEmissionProcessorDeps, ciotEm
     });
 }
 
-async function archiveCiotPdf(deps: CiotEmissionProcessorDeps, job: CiotEmissionJobRecord, code: string, environment: 'producao' | 'homologacao', authorized: any, protocol?: string, rawPayload?: unknown, rawResponse?: unknown) {
-    const pdf = await deps.obterCiotPdf(code, environment);
+async function pinLegacyCiotEmitter(deps: CiotEmissionProcessorDeps, job: CiotEmissionJobRecord, emitter: EfreteEmitter): Promise<void> {
+    const requestData = job.requestData;
+    const needsEmitterId = !getCiotJobEmitterId(requestData) && requestData && typeof requestData === 'object' && !Array.isArray(requestData);
+    const needsEnvironment = job.environment !== emitter.efreteEnvironment;
+    if (!needsEmitterId && !needsEnvironment) return;
+
+    // Persiste a conta e o ambiente antes de chamar o provedor: uma nova tentativa precisa consultar a mesma operação.
+    await deps.prisma.ciotEmissionJob.update({
+        where: { id: job.id },
+        data: {
+            ...(needsEmitterId ? { requestData: { ...requestData, fiscalEmitterId: emitter.id } } : {}),
+            ...(needsEnvironment ? { environment: emitter.efreteEnvironment } : {}),
+        },
+    });
+}
+
+async function archiveCiotPdf(deps: CiotEmissionProcessorDeps, job: CiotEmissionJobRecord, code: string, emitter: EfreteEmitter, authorized?: ManifestFiscalDocument | null, protocol?: string, rawPayload?: unknown, rawResponse?: unknown) {
+    const pdf = await deps.obterCiotPdf(code, emitter);
     const uploaded = await deps.uploadBase64Object({ base64: pdf, fileName: `${code}.pdf`, mimeType: 'application/pdf', keyPrefix: `manifests/${job.manifestId}/ciot` });
-    const data = { manifestId: job.manifestId, documentType: 'CIOT' as const, status: 'AUTHORIZED' as const, number: code, protocol, environment: environment === 'producao' ? 'PRODUCAO' : 'HOMOLOGACAO', rawPayload: rawPayload as object | undefined, rawResponse: rawResponse as object | undefined, pdfUrl: `s3:${uploaded.storageKey}`, authorizedAt: new Date() };
+    const data = {
+        manifestId: job.manifestId, fiscalEmitterId: emitter.id, documentType: 'CIOT' as const, status: 'AUTHORIZED' as const,
+        number: code, protocol, environment: emitter.efreteEnvironment,
+        rawPayload: rawPayload as object | undefined, rawResponse: rawResponse as object | undefined,
+        pdfUrl: `s3:${uploaded.storageKey}`, authorizedAt: new Date(),
+    };
     if (authorized && deps.prisma.manifestFiscalDocument.update) await deps.prisma.manifestFiscalDocument.update({ where: { id: authorized.id }, data });
     else await deps.prisma.manifestFiscalDocument.create({ data });
     await deps.prisma.ciotEmissionJob.update({ where: { id: job.id }, data: { phase: 'DONE', attemptCount: 0 } });
@@ -144,11 +168,16 @@ export async function processCiotEmissionJob(
         ciotJob = await deps.prisma.ciotEmissionJob.findUniqueOrThrow({ where: { id: ciotEmissionJobId } });
         if (ciotJob.phase === 'DONE') return;
 
-        const storedEnvironment = ciotJob.environment === 'PRODUCAO' ? 'producao' : ciotJob.environment === 'HOMOLOGACAO' ? 'homologacao' : undefined;
+        const storedEnvironment = ciotJob.environment === 'PRODUCAO' || ciotJob.environment === 'HOMOLOGACAO' ? ciotJob.environment : undefined;
         if (ciotJob.phase === 'DOWNLOADING_FILES' && ciotJob.codigoIdentificacaoOperacao && storedEnvironment) {
             const authorized = await deps.prisma.manifestFiscalDocument.findFirst?.({ where: { manifestId: ciotJob.manifestId, documentType: 'CIOT', status: 'AUTHORIZED', number: ciotJob.codigoIdentificacaoOperacao } });
             if (authorized?.pdfUrl?.startsWith('s3:')) { await deps.prisma.ciotEmissionJob.update({ where: { id: ciotJob.id }, data: { phase: 'DONE', attemptCount: 0 } }); return; }
-            await archiveCiotPdf(deps, ciotJob, ciotJob.codigoIdentificacaoOperacao, storedEnvironment, authorized);
+            const manifest = await deps.prisma.manifest.findUniqueOrThrow({ where: { id: ciotJob.manifestId }, select: { fiscalEmitterId: true, hubId: true } });
+            const emitter = await resolveCiotFiscalEmitter(manifest, authorized?.fiscalEmitterId ?? getCiotJobEmitterId(ciotJob.requestData), deps.prisma.fiscalEmitter);
+            if (!emitter) throw new Error('Emitente do CIOT não encontrado para arquivamento do PDF.');
+            const operationEmitter: EfreteEmitter = { ...emitter, efreteEnvironment: storedEnvironment };
+            await pinLegacyCiotEmitter(deps, ciotJob, operationEmitter);
+            await archiveCiotPdf(deps, ciotJob, ciotJob.codigoIdentificacaoOperacao, operationEmitter, authorized);
             return;
         }
         let built: Awaited<ReturnType<typeof deps.buildCiotEmissionInputForJob>>;
@@ -159,8 +188,7 @@ export async function processCiotEmissionJob(
             if (isLocalValidationError(buildError)) throw new LocalInputError(buildError);
             throw buildError;
         }
-        const { mapperInput, environment: builtEnvironment } = built;
-        const environment = storedEnvironment ?? builtEnvironment;
+        const { mapperInput, emitter } = built;
 
         const manifest = await deps.prisma.manifest.findUniqueOrThrow({
             where: { id: ciotJob.manifestId },
@@ -169,9 +197,11 @@ export async function processCiotEmissionJob(
         if (!manifest.link) throw new Error(`Manifesto ${ciotJob.manifestId} sem Link atribuído — estado inconsistente.`);
         if (!manifest.driver) throw new Error(`Manifesto ${ciotJob.manifestId} sem Driver atribuído — estado inconsistente.`);
 
+        await pinLegacyCiotEmitter(deps, ciotJob, emitter);
+
         // Fase 1: cadastros (idempotentes na própria eFrete — sempre antes de emitir operação).
         if (ciotJob.phase === 'QUEUED') {
-            await deps.ensureMotoristaRegistrado(manifest.driver, environment);
+            await deps.ensureMotoristaRegistrado(manifest.driver, emitter);
             // Proprietário na eFrete = responsável RNTRC de cada unidade, lido do retrato da viagem
             // (nunca do cadastro atual). Retrato antigo sem responsável: legado do Link/cavalo.
             const composition = resolveManifestComposition(manifest);
@@ -184,21 +214,21 @@ export async function processCiotEmissionJob(
                     rntrc: tractionRntrc(composition, manifest.link.rntrc),
                     ...(composition.traction.ownerDocument ? { document: composition.traction.ownerDocument } : {}),
                     ...(composition.traction.ownerName ? { name: composition.traction.ownerName } : {}),
-                }, environment);
+                }, emitter);
             }
             for (const holder of holders.values()) {
                 const person = (await deps.prisma.person?.findUnique({ where: { id: holder.personId } })) ?? null;
-                await deps.ensureProprietarioRegistrado({ document: holder.document, name: holder.name, rntrc: holder.rntrc, person }, environment);
+                await deps.ensureProprietarioRegistrado({ document: holder.document, name: holder.name, rntrc: holder.rntrc, person }, emitter);
             }
             // Cada placa da composição (cavalo e reboques) precisa estar gravada na e-Frete antes do CIOT.
-            for (const unit of composition.units) await deps.ensureVeiculoRegistrado(unit, environment);
+            for (const unit of composition.units) await deps.ensureVeiculoRegistrado(unit, emitter);
             await deps.prisma.ciotEmissionJob.update({ where: { id: ciotEmissionJobId }, data: { phase: 'CADASTROS_ENSURING' } });
         }
 
         // Fase 2: idempotência — NUNCA reenviar sem checar primeiro se já existe CIOT pra este
         // idOperacaoCliente (timeout anterior pode ter sido aceito do lado da eFrete mesmo sem
         // resposta chegar aqui; reenviar direto duplicaria o CIOT e gera multa ANTT).
-        const existing = await deps.consultarStatusCiot(ciotJob.idOperacaoCliente, mapperInput.matrizCnpj, environment);
+        const existing = await deps.consultarStatusCiot(ciotJob.idOperacaoCliente, mapperInput.matrizCnpj, emitter);
         let codigoIdentificacaoOperacao = existing.codigoIdentificacaoOperacao;
         let protocoloServico = existing.protocoloServico;
         let rawResponse: unknown = existing.exists ? existing : undefined;
@@ -207,7 +237,7 @@ export async function processCiotEmissionJob(
         if (!existing.exists) {
             const payload = buildCiotPayload(mapperInput);
             rawPayload = payload;
-            const submitted = await deps.submitCiotToEfrete(payload, environment);
+            const submitted = await deps.submitCiotToEfrete(payload, emitter);
             codigoIdentificacaoOperacao = submitted.codigoIdentificacaoOperacao;
             protocoloServico = submitted.protocoloServico;
             rawResponse = submitted.raw;
@@ -224,31 +254,13 @@ export async function processCiotEmissionJob(
             await deps.prisma.ciotEmissionJob.update({ where: { id: ciotEmissionJobId }, data: { phase: 'DONE', codigoIdentificacaoOperacao, attemptCount: 0 } });
             return;
         }
-        // Compatibilidade dos testes/consumidores que injetam apenas o fluxo de emissão;
-        // o processor padrão sempre injeta o arquivamento obrigatório abaixo.
         await deps.prisma.ciotEmissionJob.update({
             where: { id: ciotEmissionJobId },
-            data: { phase: 'DOWNLOADING_FILES', codigoIdentificacaoOperacao, environment: environment === 'producao' ? 'PRODUCAO' : 'HOMOLOGACAO' },
+            data: { phase: 'DOWNLOADING_FILES', codigoIdentificacaoOperacao, environment: emitter.efreteEnvironment },
         });
         ciotJob.phase = 'DOWNLOADING_FILES';
         ciotJob.codigoIdentificacaoOperacao = codigoIdentificacaoOperacao;
-        const pdf = await deps.obterCiotPdf(codigoIdentificacaoOperacao, environment);
-        const uploaded = await deps.uploadBase64Object({ base64: pdf, fileName: `${codigoIdentificacaoOperacao}.pdf`, mimeType: 'application/pdf', keyPrefix: `manifests/${ciotJob.manifestId}/ciot` });
-        const documentData = {
-                manifestId: ciotJob.manifestId,
-                documentType: 'CIOT' as const,
-                status: 'AUTHORIZED' as const,
-                number: codigoIdentificacaoOperacao,
-                protocol: protocoloServico,
-                environment: environment === 'producao' ? 'PRODUCAO' : 'HOMOLOGACAO',
-                rawPayload: rawPayload as object | undefined,
-                rawResponse: rawResponse as object | undefined,
-                pdfUrl: `s3:${uploaded.storageKey}`,
-                authorizedAt: new Date(),
-        };
-        if (authorized && deps.prisma.manifestFiscalDocument.update) await deps.prisma.manifestFiscalDocument.update({ where: { id: authorized.id }, data: { ...documentData, rawPayload: rawPayload as object | undefined, rawResponse: rawResponse as object | undefined } });
-        else await deps.prisma.manifestFiscalDocument.create({ data: documentData });
-        await deps.prisma.ciotEmissionJob.update({ where: { id: ciotEmissionJobId }, data: { phase: 'DONE', attemptCount: 0 } });
+        await archiveCiotPdf(deps, ciotJob, codigoIdentificacaoOperacao, emitter, authorized, protocoloServico, rawPayload, rawResponse);
     } catch (err) {
         if (err instanceof DelayedError) throw err;
 

@@ -154,7 +154,8 @@ Repositório → Settings → **Environments → production**:
 | `VPS_USER` | `deploy` | TI (o `DEPLOY_USER` do bootstrap) | idem |
 | `VPS_SSH_KEY` | conteúdo **inteiro** de `gh_actions_prod` (chave privada) | TI gera no §4.1 | idem |
 | `ACBR_CLIENT_ID_PRODUCAO` / `ACBR_CLIENT_SECRET_PRODUCAO` | OAuth de **produção** da ACBr | Responsável fiscal (console ACBr) | production |
-| `EFRETE_PRODUCAO_USUARIO` / `_SENHA` / `_INTEGRADOR` / `_INTEGRADOR_CNPJ` | credenciais e-Frete de produção | Responsável fiscal / AT&M | production |
+| `EFRETE_PRODUCAO_INTEGRADOR` / `EFRETE_PRODUCAO_INTEGRADOR_CNPJ` | hash de integrador e CNPJ do TSM na e-Frete de produção | Responsável fiscal / TNS Pay | production |
+| `EFRETE_PRODUCAO_USUARIO` / `EFRETE_PRODUCAO_SENHA` | fallback para emitentes sem o par de credenciais cadastrado | Responsável fiscal / TNS Pay | production |
 | `OPS_ALERT_WEBHOOK_URL` / `OPS_ALERT_WEBHOOK_TOKEN` | webhook do n8n e seu token | Dono (quem monta o fluxo do n8n) | production |
 | `LEGADO_USUARIO` / `LEGADO_SENHA` | login da empresa no legado (só leitura é usada) | Dono | legacy-migration |
 | `LEGADO_CONFIG_B64` | base64 do `legado.config.json` (o mesmo do staging) | TI | legacy-migration |
@@ -162,6 +163,11 @@ Repositório → Settings → **Environments → production**:
 Os secrets `ACBR_CLIENT_ID`/`_SECRET` (sem `_PRODUCAO`) e `EFRETE_HOMOLOGACAO_*` pertencem **só** ao Environment
 `staging`. O `Deploy Production` reaplica nos serviços, a cada deploy, os 8 valores de produção acima. Mantenha
 os mesmos valores no stack do Portainer (§4.7): é a rede de segurança caso o stack seja recriado.
+
+Cadastre o usuário e a senha da e-Frete de cada empresa na seção **CIOT — e-Frete (TNS Pay)** da tela de
+emitentes fiscais. A empresa recebe suas credenciais da TNS Pay ao vincular o TSM como integrador no cadastro
+do seu CNPJ. `EFRETE_PRODUCAO_USUARIO` e `EFRETE_PRODUCAO_SENHA` servem como fallback para os emitentes sem
+o par cadastrado. O hash e o CNPJ do integrador do TSM continuam nas variáveis do servidor.
 
 ### 4.6 Primeira execução do `Deploy Production` (só para construir as imagens)
 

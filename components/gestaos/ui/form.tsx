@@ -135,6 +135,7 @@ export function FormCell({ full, className, children }: { full?: boolean; classN
 /** Seção titulada de um formulário longo. Os filhos caem numa grade de 1 a 2 colunas. */
 export function FormSection({
     title,
+    titleAction,
     hint,
     mode,
     cols = 2,
@@ -142,6 +143,7 @@ export function FormSection({
     children,
 }: {
     title: string;
+    titleAction?: React.ReactNode;
     hint?: React.ReactNode;
     /** Marca a seção que o sistema preenche (`copilot`) ou executa (`auto`). */
     mode?: Mode;
@@ -152,8 +154,9 @@ export function FormSection({
     return (
         <section className={clsx('flex flex-col gap-4 border-t py-5 first:border-t-0 first:pt-0', className)} style={{ borderColor: 'var(--gx-hair)' }}>
             <header className="min-w-0">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <div className="relative flex flex-wrap items-center gap-x-3 gap-y-1">
                     <h3 className="gx-h2">{title}</h3>
+                    {titleAction}
                     {mode ? <ModeBadge mode={mode} /> : null}
                 </div>
                 {hint ? <p className="gx-muted mt-1 text-[13px]">{hint}</p> : null}

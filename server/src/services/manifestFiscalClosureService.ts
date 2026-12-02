@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma.js';
 import { encerrarCiot } from './efrete/efreteCiotEmit.js';
+import { getCiotJobEmitterId, resolveCiotFiscalEmitter } from './efrete/ciotFiscalEmitter.js';
 import { encerrarMdfeViaAcbr } from './acbr/acbrMdfeEmit.js';
 import { createOrMergeSystemAlert } from './systemAlertService.js';
 import { DEFAULT_DUE_HOURS, dueIn, originHubIdOfManifest } from './exceptions/alertOwner.js';
@@ -28,16 +29,23 @@ export async function closeFiscalDocumentsForCompletedManifest(manifestId: strin
                 if (!doc.number) {
                     throw new Error('CIOT autorizado sem número (codigoIdentificacaoOperacao) — não é possível encerrar.');
                 }
-                const previousJob = doc.environment ? null : await prisma.ciotEmissionJob.findFirst({ where: { manifestId, phase: 'DONE' }, orderBy: { createdAt: 'desc' }, select: { environment: true } });
+                const previousJob = doc.environment && doc.fiscalEmitterId ? null : await prisma.ciotEmissionJob.findFirst({
+                    where: { manifestId, phase: 'DONE', codigoIdentificacaoOperacao: doc.number },
+                    orderBy: { createdAt: 'desc' },
+                    select: { environment: true, requestData: true },
+                });
                 // O e-Frete recusa o encerramento sem o peso transportado ("Verifique se peso da carga é maior que zero").
-                const trip = await prisma.manifest.findUnique({ where: { id: manifestId }, select: { totalWeight: true, fiscalEmitter: { select: { mdfeCargoTotalsSource: true } } } });
-                let weight = trip?.totalWeight ?? null;
+                const trip = await prisma.manifest.findUnique({ where: { id: manifestId }, select: { totalWeight: true, fiscalEmitterId: true, hubId: true } });
+                if (!trip) throw new Error('Manifesto do CIOT não encontrado para encerramento.');
+                const emitter = await resolveCiotFiscalEmitter(trip, doc.fiscalEmitterId ?? getCiotJobEmitterId(previousJob?.requestData));
+                if (!emitter) throw new Error('Emitente do CIOT não encontrado para encerramento.');
+                let weight = trip.totalWeight ?? null;
                 // Emitente configurado para a soma dos pedidos: peso real dos pedidos distintos da viagem, igual ao MDF-e.
-                if (trip?.fiscalEmitter?.mdfeCargoTotalsSource === 'ORDER_REAL_WEIGHT') {
+                if (emitter.mdfeCargoTotalsSource === 'ORDER_REAL_WEIGHT') {
                     const legs = await prisma.orderLeg.findMany({ where: { manifestId }, select: { orderId: true, order: { select: { demand: { select: { weight: true } } } } } });
                     weight = sumDistinctOrderWeight(legs);
                 }
-                await encerrarCiot(doc.number, doc.environment ?? previousJob?.environment ?? null, weight);
+                await encerrarCiot(doc.number, emitter, doc.environment ?? previousJob?.environment ?? null, weight);
             } else {
                 // Um MDF-e por UF: cada documento é encerrado com a UF e o município de descarga DELE.
                 const result = await encerrarMdfeViaAcbr(manifestId, doc.id);

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
+import { sealSecret } from '../../lib/secretBox.js';
 import { clearEfreteTokenCache, efreteAuthedGet, efreteAuthedPost, getEfreteToken, isEfreteSessionInvalid } from './efreteAuth.js';
+import type { EfreteEmitter } from './efreteConfig.js';
 import { EfreteApiError } from './efreteHttp.js';
+
+const emitter: EfreteEmitter = {
+    id: 'emitter-1',
+    efreteEnvironment: 'HOMOLOGACAO',
+    efreteUser: null,
+    efretePasswordEncrypted: null,
+};
 
 describe('eFrete auth environment selection', () => {
     const originalEnv = { ...process.env };
@@ -27,7 +36,7 @@ describe('eFrete auth environment selection', () => {
             return new Response(JSON.stringify({ Sucesso: true, Token: 'dummy-token' }), { status: 200 });
         }) as typeof fetch;
 
-        await getEfreteToken('producao');
+        await getEfreteToken({ ...emitter, efreteEnvironment: 'PRODUCAO' });
         assert.match(body, /prod-user/);
         assert.match(body, /prod-secret/);
         assert.match(body, /prod-integrator/);
@@ -42,7 +51,7 @@ describe('eFrete auth environment selection', () => {
             new Response(JSON.stringify({ Sucesso: false }), { status: 200 })) as typeof fetch;
 
         await assert.rejects(
-            () => getEfreteToken('homologacao'),
+            () => getEfreteToken(emitter),
             (err: unknown) => {
                 assert.ok(err instanceof EfreteApiError);
                 assert.equal((err as EfreteApiError).excecaoCodigo, 'LOGIN_REJECTED');
@@ -57,6 +66,29 @@ describe('eFrete auth environment selection', () => {
                 return true;
             },
         );
+    });
+
+    it('oculta credenciais ecoadas pelo provedor em erros de autenticação com código', async () => {
+        const user = 'conta-emitente@example.test';
+        const password = 'segredo do emitente';
+        process.env.FISCAL_SECRET_KEY = 'test-fiscal-key';
+        process.env.EFRETE_HOMOLOGACAO_INTEGRADOR = 'hash-integrador';
+        globalThis.fetch = async () => new Response(JSON.stringify({
+            Sucesso: false,
+            Excecao: { Mensagem: `Erro na conta ${user} com senha ${password}`, Codigo: user },
+        }));
+
+        await assert.rejects(getEfreteToken({
+            ...emitter, efreteUser: user, efretePasswordEncrypted: sealSecret(password),
+        }), (err: unknown) => {
+            assert.ok(err instanceof EfreteApiError);
+            assert.equal(err.excecaoCodigo, 'LOGIN_REJECTED');
+            for (const value of [err.message, err.excecaoCodigo, err.excecaoMensagem]) {
+                assert.ok(!value?.includes(user));
+                assert.ok(!value?.includes(password));
+            }
+            return true;
+        });
     });
 
     describe('sessão expirada no provedor', () => {
@@ -76,10 +108,40 @@ describe('eFrete auth environment selection', () => {
             return { calls, logins: () => logins };
         }
         const setEnv = () => {
-            process.env.EFRETE_HOMOLOGACAO_USUARIO = 'u';
-            process.env.EFRETE_HOMOLOGACAO_SENHA = 's';
-            process.env.EFRETE_HOMOLOGACAO_INTEGRADOR = 'i';
+            process.env.EFRETE_HOMOLOGACAO_USUARIO = 'usuario-fallback';
+            process.env.EFRETE_HOMOLOGACAO_SENHA = 'senha-fallback';
+            process.env.EFRETE_HOMOLOGACAO_INTEGRADOR = 'hash-integrador';
         };
+
+        it('isola cache, autenticações simultâneas e renovação por emitente no mesmo ambiente', async () => {
+            setEnv();
+            const other = { ...emitter, id: 'emitter-2' };
+            const stub = stubFetch((_path, body) => body.includes('token-1') ? notLogged : { Sucesso: true });
+            const [firstToken, secondToken, pendingToken] = await Promise.all([
+                getEfreteToken(emitter), getEfreteToken(other), getEfreteToken(emitter),
+            ]);
+            assert.notEqual(firstToken, secondToken);
+            assert.equal(firstToken, pendingToken);
+            assert.equal(stub.logins(), 2);
+
+            await efreteAuthedPost('/Services/Pef/X', {}, { emitter });
+            assert.equal(stub.logins(), 3);
+            assert.equal(await getEfreteToken(other), secondToken);
+            assert.notEqual(await getEfreteToken(emitter), firstToken);
+            assert.equal(stub.logins(), 3);
+        });
+
+        it('renova o token do emitente após trocar a senha cadastrada', async () => {
+            process.env.FISCAL_SECRET_KEY = 'test-fiscal-key';
+            process.env.EFRETE_HOMOLOGACAO_INTEGRADOR = 'hash-integrador';
+            const stub = stubFetch(() => ({ Sucesso: true }));
+            const account = {
+                ...emitter, efreteUser: 'conta-emitente', efretePasswordEncrypted: sealSecret('senha-antiga'),
+            };
+            assert.equal(await getEfreteToken(account), 'token-1');
+            assert.equal(await getEfreteToken({ ...account, efretePasswordEncrypted: sealSecret('senha-nova') }), 'token-2');
+            assert.equal(stub.logins(), 2);
+        });
 
         it('classifica a mensagem de sessão inválida (com e sem acento) e ignora outros erros', () => {
             assert.equal(isEfreteSessionInvalid(new EfreteApiError('x', { excecaoMensagem: 'Usuário não logado' })), true);
@@ -94,8 +156,8 @@ describe('eFrete auth environment selection', () => {
             setEnv();
             let attempts = 0;
             const stub = stubFetch((_p, body) => (++attempts === 1 ? notLogged : { Sucesso: true, Ok: body.includes('token-2') }));
-            await getEfreteToken('homologacao'); // token-1 em cache
-            const res = await efreteAuthedPost<{ Sucesso?: boolean; Ok?: boolean }>('/Services/Pef/EncerrarOperacaoTransporte', { X: 1 }, { environment: 'homologacao' });
+            await getEfreteToken(emitter); // token-1 em cache
+            const res = await efreteAuthedPost<{ Sucesso?: boolean; Ok?: boolean }>('/Services/Pef/EncerrarOperacaoTransporte', { X: 1 }, { emitter });
             assert.equal(res.Ok, true);
             assert.equal(stub.logins(), 2);
             assert.equal(attempts, 2);
@@ -105,7 +167,7 @@ describe('eFrete auth environment selection', () => {
             setEnv();
             let attempts = 0;
             const stub = stubFetch(() => (++attempts === 1 ? notLogged : { Sucesso: true }));
-            const res = await efreteAuthedGet<{ Sucesso?: boolean }>('/Services/Pef/Consultar', { A: 1 }, { environment: 'homologacao' });
+            const res = await efreteAuthedGet<{ Sucesso?: boolean }>('/Services/Pef/Consultar', { A: 1 }, { emitter });
             assert.equal(res.Sucesso, true);
             assert.equal(stub.logins(), 2);
         });
@@ -114,7 +176,7 @@ describe('eFrete auth environment selection', () => {
             setEnv();
             let attempts = 0;
             const stub = stubFetch(() => { attempts++; return notLogged; });
-            await assert.rejects(efreteAuthedPost('/Services/Pef/X', {}, { environment: 'homologacao' }), /não logado/);
+            await assert.rejects(efreteAuthedPost('/Services/Pef/X', {}, { emitter }), /não logado/);
             assert.equal(attempts, 2);
             assert.equal(stub.logins(), 2);
         });
@@ -123,9 +185,28 @@ describe('eFrete auth environment selection', () => {
             setEnv();
             let attempts = 0;
             const stub = stubFetch(() => { attempts++; return { Sucesso: false, Excecao: { Mensagem: 'CIOT já encerrado', Codigo: '12' } }; });
-            await assert.rejects(efreteAuthedPost('/Services/Pef/X', {}, { environment: 'homologacao' }), /já encerrado/);
+            await assert.rejects(efreteAuthedPost('/Services/Pef/X', {}, { emitter }), /já encerrado/);
             assert.equal(attempts, 1);
             assert.equal(stub.logins(), 1);
+        });
+
+        it('remove credenciais ecoadas em uma rejeição da operação', async () => {
+            setEnv();
+            stubFetch(() => ({
+                Sucesso: false, Excecao: {
+                    Mensagem: 'Operação rejeitada para usuario-fallback (senha-fallback)',
+                    Codigo: 'hash-integrador',
+                },
+            }));
+            await assert.rejects(efreteAuthedPost('/Services/Pef/X', {}, { emitter }), (err: unknown) => {
+                assert.ok(err instanceof EfreteApiError);
+                assert.match(err.message, /Operação rejeitada/);
+                assert.doesNotMatch(
+                    [err.message, err.excecaoMensagem, err.excecaoCodigo].join(' '),
+                    /usuario-fallback|senha-fallback|hash-integrador/,
+                );
+                return true;
+            });
         });
     });
 });

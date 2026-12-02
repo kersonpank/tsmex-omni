@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import { fiscalEmittersApi, uploadApi } from '../../../../lib/api';
 import { CTE_CFOP_SELECT_OPTIONS, CTE_CST_SELECT_OPTIONS, cfopOptionSelectText } from '../../../../lib/cteTaxCatalog';
 import type { FiscalEmitter, FiscalEnvironment, FiscalTaxRegime, MdfeCargoTotalsSource } from '../../../../types/index';
@@ -12,7 +12,50 @@ import { Button, Field, ModeBadge, Pill, SelectInput, TextArea, TextInput } from
 import { Drawer, useAction } from '../../ui/overlay';
 import { CertificateSection, DistribuicaoSection, ReadinessSection } from './EmitterExtras';
 
+const EFRETE_CREDENTIALS_HELP = <>
+    O usuário e a senha do e-Frete são da sua empresa, não do TSM. Para obter: entre em contato com o suporte da
+    TNS Pay (e-Frete) e peça para <strong>vincular o TSM como integrador</strong> no cadastro do seu CNPJ. Depois de liberado,
+    informe aqui o usuário e a senha recebidos. Suporte: 0800 943 3800 · WhatsApp (48) 99127-1140 ·
+    suporte@nstechfin.com.br (seg. a sex. 7h–22h; sáb. e dom. 7h–19h).
+</>;
+
 const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>);
+
+function EfreteCredentialsHelp() {
+    const id = useId();
+    const [open, setOpen] = useState(false);
+
+    return (
+        <span
+            className="inline-flex"
+            onPointerEnter={(event) => { if (event.pointerType === 'mouse') setOpen(true); }}
+            onPointerLeave={(event) => {
+                if (event.pointerType === 'mouse' && !event.currentTarget.contains(document.activeElement)) setOpen(false);
+            }}
+        >
+            <button
+                type="button"
+                className="gx-icon-btn shrink-0 text-sm font-semibold"
+                aria-label="Ajuda sobre as credenciais e-Frete"
+                aria-describedby={id}
+                onFocus={() => setOpen(true)}
+                onBlur={() => setOpen(false)}
+                onClick={(event) => { event.currentTarget.focus(); setOpen(true); }}
+                onKeyDown={(event) => {
+                    if (event.key === 'Escape' && open) {
+                        event.stopPropagation();
+                        setOpen(false);
+                    }
+                }}
+            >?</button>
+            <span id={id} role="tooltip" hidden={!open} className="absolute top-full left-0 z-20 w-full max-w-sm pt-1">
+                <span className="gx-glass gx-glass-strong gx-glass-float block rounded-xl px-3 py-2 text-[13px]">
+                    {EFRETE_CREDENTIALS_HELP}
+                </span>
+            </span>
+        </span>
+    );
+}
 
 /** Lê o arquivo em base64 puro (sem o prefixo data:), como a clássica envia. */
 function toBase64(file: File): Promise<string> {
@@ -162,7 +205,6 @@ export const EmitterDrawer: React.FC<{ open: boolean; emitter: FiscalEmitter | n
                         </SelectInput>
                     </Field>
                     <EnvToggle label="Ambiente de CT-e e MDF-e" hint="Homologação é teste e não vale como documento fiscal. Produção emite de verdade." value={v.environment} onChange={(e) => set('environment', e)} />
-                    <EnvToggle label="Ambiente do CIOT (e-Frete)" hint="Independente do ambiente acima. Só passe para produção com as credenciais de produção prontas." value={v.efreteEnvironment} onChange={(e) => set('efreteEnvironment', e)} />
                     <div className="col-span-full flex flex-wrap gap-x-8 gap-y-3">
                         <Checkbox checked={v.provider === 'ACBR'} onChange={(c) => set('provider', c ? 'ACBR' : 'SIMULATED')} label="Emitir pela ACBr API" hint="Sem isso o emitente fica simulado. Exige as credenciais da ACBr no servidor." />
                         <Checkbox checked={v.active} onChange={(c) => set('active', c)} label="Emitente ativo" />
@@ -207,6 +249,27 @@ export const EmitterDrawer: React.FC<{ open: boolean; emitter: FiscalEmitter | n
                             </div>
                         </>
                     ) : null}
+                </FormSection>
+
+                <FormSection title="CIOT — e-Frete (TNS Pay)" titleAction={<EfreteCredentialsHelp />}>
+                    <Field label="Ambiente do CIOT (e-Frete)" hint="Independente do ambiente de CT-e e MDF-e.">
+                        <SelectInput value={v.efreteEnvironment} onChange={(event) => set('efreteEnvironment', event.target.value as FiscalEnvironment)} aria-label="Ambiente do CIOT (e-Frete)">
+                            {options(ENVIRONMENT_LABEL)}
+                        </SelectInput>
+                    </Field>
+                    <Field label="Usuário e-Frete">
+                        <TextInput value={v.efreteUser} maxLength={120} onChange={(event) => set('efreteUser', event.target.value)} />
+                    </Field>
+                    <Field label="Senha e-Frete" className="col-span-full">
+                        <TextInput
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder={v.hasEfretePassword ? '•••••• (já cadastrada)' : undefined}
+                            value={v.efretePassword}
+                            maxLength={200}
+                            onChange={(event) => set('efretePassword', event.target.value)}
+                        />
+                    </Field>
                 </FormSection>
 
                 <FormSection title="Numerações" hint="Último número emitido; o próximo sai com o seguinte." cols={2}>

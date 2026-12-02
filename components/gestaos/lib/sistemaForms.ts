@@ -25,6 +25,9 @@ export interface EmitterForm {
     lastMinutaNumber: number;
     environment: FiscalEnvironment;
     efreteEnvironment: FiscalEnvironment;
+    efreteUser: string;
+    efretePassword: string;
+    hasEfretePassword: boolean;
     provider: FiscalProvider;
     active: boolean;
     defaultForHub: boolean;
@@ -68,6 +71,9 @@ export const emptyEmitterForm = (): EmitterForm => ({
     lastMinutaNumber: 0,
     environment: 'HOMOLOGACAO',
     efreteEnvironment: 'HOMOLOGACAO',
+    efreteUser: '',
+    efretePassword: '',
+    hasEfretePassword: false,
     provider: 'SIMULATED',
     active: true,
     defaultForHub: false,
@@ -112,6 +118,9 @@ export function emitterToForm(e: FiscalEmitter): EmitterForm {
         lastMinutaNumber: e.lastMinutaNumber ?? 0,
         environment: e.environment,
         efreteEnvironment: e.efreteEnvironment ?? 'HOMOLOGACAO',
+        efreteUser: e.efreteUser ?? '',
+        efretePassword: '',
+        hasEfretePassword: Boolean(e.hasEfretePassword),
         provider: e.provider ?? 'SIMULATED',
         active: e.active,
         defaultForHub: e.defaultForHub,
@@ -137,7 +146,7 @@ export function emitterToForm(e: FiscalEmitter): EmitterForm {
 
 const nonNegative = (n: number) => Math.max(0, Number(n) || 0);
 
-/** Corpo igual ao da clássica. A senha da AT&M só vai se foi digitada (vazia = manter a gravada). */
+/** Senhas em branco são omitidas para manter os valores gravados. */
 export function buildEmitterPayload(form: EmitterForm, person?: Pick<Person, 'tradeName'> | null): Record<string, unknown> & { personId: string } {
     return {
         personId: form.personId,
@@ -159,6 +168,8 @@ export function buildEmitterPayload(form: EmitterForm, person?: Pick<Person, 'tr
         lastMinutaNumber: nonNegative(form.lastMinutaNumber),
         environment: form.environment,
         efreteEnvironment: form.efreteEnvironment,
+        efreteUser: form.efreteUser.trim() || null,
+        ...(form.efretePassword.trim() ? { efretePassword: form.efretePassword } : {}),
         provider: form.provider,
         active: form.active,
         defaultForHub: form.defaultForHub,

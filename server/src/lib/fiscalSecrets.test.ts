@@ -37,4 +37,10 @@ describe('stripFiscalSecrets', () => {
         res.json({ data: { fiscalEmitter: { atmPasswordEncrypted: 'a', certificatePasswordEncrypted: 'b', id: '1' } } });
         assert.deepEqual(sent, { data: { fiscalEmitter: { id: '1' } } });
     });
+    it('remove a senha e-Frete de todas as referências ao emitente na resposta', () => {
+        const fiscalEmitter = { id: 'e1', efreteUser: 'emitente', efretePassword: 'senha', efretePasswordEncrypted: 'v1:eee' };
+        const response = { fiscalEmitter, manifests: [{ fiscalEmitter }] };
+        const filteredEmitter = { id: 'e1', efreteUser: 'emitente' };
+        assert.deepEqual(stripFiscalSecrets(response), { fiscalEmitter: filteredEmitter, manifests: [{ fiscalEmitter: filteredEmitter }] });
+    });
 });
