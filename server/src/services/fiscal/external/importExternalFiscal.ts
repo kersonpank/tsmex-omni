@@ -29,6 +29,7 @@ export interface ImportOptions {
     sourceSystem?: string;
     sourceNote?: string | null;
     importedByUserId?: string | null;
+    legacyRef?: string | null;
 }
 
 async function isOwnDocument(accessKey: string): Promise<boolean> {
@@ -89,6 +90,7 @@ export async function importExternalFiscalXml(xml: string, options: ImportOption
     }
     if (await isOwnDocument(doc.accessKey)) return { result: 'own-document', accessKey: doc.accessKey };
 
+    const legacyRef = options.legacyRef ?? null;
     try {
         await prisma.externalFiscalDocument.create({
             data: {
@@ -111,11 +113,19 @@ export async function importExternalFiscalXml(xml: string, options: ImportOption
                 sourceSystem: options.sourceSystem ?? 'LEGADO',
                 sourceNote: options.sourceNote ?? null,
                 importedByUserId: options.importedByUserId ?? null,
+                legacyRef,
             },
         });
     } catch (err) {
-        if ((err as { code?: string }).code === 'P2002') return { result: 'duplicate', accessKey: doc.accessKey };
-        throw err;
+        if ((err as { code?: string }).code !== 'P2002') throw err;
+        if (legacyRef) {
+            // A referência recém-descoberta só preenche a lacuna, inclusive em cargas concorrentes.
+            await prisma.externalFiscalDocument.updateMany({
+                where: { accessKey: doc.accessKey, OR: [{ legacyRef: null }, { legacyRef: '' }] },
+                data: { legacyRef },
+            });
+        }
+        return { result: 'duplicate', accessKey: doc.accessKey };
     }
     return { result: 'created', accessKey: doc.accessKey, model: doc.model };
 }

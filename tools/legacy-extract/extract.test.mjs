@@ -1,12 +1,35 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { actionWordIn, createGuard, GuardError } from './guard.mjs';
 import { expandJob, monthsBetween } from './plan.mjs';
-import { run } from './extract.mjs';
+import { run, status } from './extract.mjs';
+
+const quiet = { log: () => {}, warn: () => {} };
+
+async function outputDir(t) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'legado-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function stubContext(handler) {
+  return async () => ({
+    get: async (url) => ({
+      status: () => 200,
+      headers: () => ({}),
+      body: async () => Buffer.from(handler(new URL(url))),
+    }),
+    dispose: async () => {},
+  });
+}
+
+async function manifestOf(dir) {
+  return (await readFile(path.join(dir, 'manifest.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+}
 
 test('guarda: lista fechada, só GET, palavras de ação no caminho, no nome e no valor de controle', () => {
   const guard = createGuard({ baseUrl: 'https://legado.test', jobs: [{ name: 'pessoas', path: '/api/pessoas/lista' }, { name: 'viagem', path: '/api/viagens/{id}' }] });
@@ -22,6 +45,32 @@ test('guarda: lista fechada, só GET, palavras de ação no caminho, no nome e n
   assert.throws(() => createGuard({ baseUrl: 'https://l.test', jobs: [{ name: 'x', path: '/api/xml/gera_zip', reviewedReadOnly: { words: ['gera_'] } }] }), /reason/);
   const reviewed = createGuard({ baseUrl: 'https://l.test', jobs: [{ name: 'xml', path: '/api/xml/gera_zip', reviewedReadOnly: { words: ['gera_'], reason: 'só baixa o zip dos XML do mês' } }] });
   assert.equal(reviewed.check('https://l.test/api/xml/gera_zip?mes=1'), 'xml');
+});
+
+test('guarda: jobs no mesmo caminho usam a própria revisão e não ampliam a lista fechada', async (t) => {
+  const baseUrl = 'https://legado.test';
+  const path = '/api/xml.php';
+  const regular = { name: 'consulta', path };
+  const reviewed = {
+    name: 'lote', path, query: { acao: 'gera_zip' },
+    reviewedReadOnly: { words: ['gera_'], reason: 'só baixa o zip dos XML do mês' },
+  };
+  const url = `${baseUrl}${path}?acao=gera_zip`;
+  const guard = createGuard({ baseUrl, jobs: [regular, reviewed] });
+  assert.throws(() => guard.check(url), /gera_/);
+  assert.equal(guard.check(url, 'GET', reviewed.name), reviewed.name);
+  assert.throws(() => guard.check(url, 'GET', 'desconhecido'), /fora da lista fechada/);
+  assert.throws(() => guard.check(`${baseUrl}/outra.php`, 'GET', reviewed.name), /fora da lista fechada/);
+  const reversed = createGuard({ baseUrl, jobs: [reviewed, regular] });
+  assert.throws(() => reversed.check(url, 'GET', regular.name), /gera_/);
+  assert.throws(() => createGuard({ baseUrl, jobs: [regular, { ...reviewed, name: regular.name }] }), /Nome de job repetido/);
+
+  const outDir = await outputDir(t);
+  const seen = [];
+  await run({ baseUrl, outDir, delayMs: 0, jobs: [regular, reviewed] }, {
+    only: [reviewed.name], out: quiet, contextFactory: stubContext((u) => { seen.push(u.href); return 'ok'; }),
+  });
+  assert.deepEqual(seen, [url]);
 });
 
 test('plano: um pedido por mês com datas BR ou ISO', () => {
@@ -180,4 +229,124 @@ test('reparo do JSON do legado: aspas sem escape, controle cru e latin1', async 
   const latin = Buffer.from('[{"nome": "S\xc3O JO\xc3O"}]', 'latin1');
   assert.equal(JSON.parse(repairLegacyJson(latin))[0].nome, 'SÃO JOÃO');
   assert.equal(repairLegacyJson('{"a": 1, "b": [1, 2]}'), '{"a": 1, "b": [1, 2]}');
+});
+
+test('detalhes por id: repara arquivos, combina origens, filtra, junta por id ou campo e guarda a associação', async (t) => {
+  const outDir = await outputDir(t);
+  const fixtures = [
+    ['origem', '01-ilegivel.json', '{'],
+    ['origem', 'id-7.json', Buffer.from('{"imagemid": 51, "pedido": 7, "temImagens": "1", "dados": {"legenda": "José "foto""}}', 'latin1')],
+    ['extras', 'all.json', JSON.stringify([
+      { imagemid: '51', pedido: 7, temImagens: 1 },
+      { imagemid: 52, pedido: 777, temImagens: '2', dados: { legenda: 'foto / entrega' } },
+      { imagemid: 53, pedido: 404, temImagens: '1' },
+      { imagemid: 53, pedido: 404, temImagens: '1' },
+      { imagemid: 54, pedido: 7, temImagens: '0' },
+      { imagemid: 55, pedido: 7 },
+    ])],
+    ['pessoas', 'id-7-p1.json', '{"anomes": "202611", "md5_rand": "abc"}'],
+    ['pessoas', 'id-9.json', '{"codigo": 777, "anomes": "202612", "md5_rand": "def"}'],
+  ];
+  for (const [job, file, body] of fixtures) {
+    const dir = path.join(outDir, job);
+    await mkdir(dir, { recursive: true });
+    await writeFile(path.join(dir, file), body);
+  }
+  const config = {
+    baseUrl: 'https://legado.test', outDir, delayMs: 0,
+    jobs: [{
+      name: 'imagem', path: '/mobile/includes/imagens/{idalfa}/pedidos/{anomes}/{id}_{md5}.jpg',
+      format: 'file', ext: 'jpg', expect: 'jpg', vars: { idalfa: 'tsm' },
+      query: { legenda: '{legenda}' }, fileRef: 'pedido:{pedido}',
+      split: {
+        type: 'ids', fromJob: ['origem', 'extras'], listPath: '', idField: 'imagemid',
+        where: { temImagens: '^[1-9]' }, fields: { legenda: 'dados.legenda' },
+        lookup: { job: 'pessoas', on: 'pedido', key: 'codigo', fields: { anomes: 'anomes', md5: 'md5_rand' } },
+      },
+    }],
+  };
+  const calls = [];
+  const warnings = [];
+  const rows = [];
+  await run(config, {
+    contextFactory: stubContext((url) => { calls.push([url.pathname, url.searchParams.get('legenda')]); return [0xff, 0xd8]; }),
+    out: { ...quiet, warn: (message) => warnings.push(message) },
+  });
+  assert.deepEqual(calls, [
+    ['/mobile/includes/imagens/tsm/pedidos/202611/51_abc.jpg', 'José "foto"'],
+    ['/mobile/includes/imagens/tsm/pedidos/202612/52_def.jpg', 'foto / entrega'],
+  ]);
+  assert.deepEqual((await readdir(path.join(outDir, 'imagem'))).sort(), ['id-51.jpg', 'id-52.jpg']);
+  assert.ok(warnings.some((line) => line.includes('01-ilegivel.json')));
+  assert.equal(warnings.filter((line) => line.includes('id-53')).length, 1);
+  assert.match(warnings.at(-1), /1 itens pulados/);
+  const manifest = await manifestOf(outDir);
+  assert.deepEqual(manifest.filter((row) => row.ok).map(({ id, fields, ref }) => ({ id, fields, ref })), [
+    { id: 'id-51', fields: { pedido: 7, legenda: 'José "foto"', anomes: '202611', md5: 'abc' }, ref: 'pedido:7' },
+    { id: 'id-52', fields: { pedido: 777, legenda: 'foto / entrega', anomes: '202612', md5: 'def' }, ref: 'pedido:777' },
+  ]);
+  assert.equal(manifest.filter((row) => !row.ok && row.reason === 'juncao-ausente').length, 1);
+  await status(config, { out: { log: (line) => rows.push(line) } });
+  assert.match(rows[0], /1 pulados por falta de junção/);
+});
+
+test('expect: recusa HTML e conteúdo trocado, mantém bytes originais e tenta o item recusado de novo', async (t) => {
+  const outDir = await outputDir(t);
+  const contents = new Map([
+    ['xml', '\uFEFF<?xml version="1.0"?><cteProc/>'],
+    ['pdf', '%PDF-1.7'],
+    ['zip', 'PK'],
+    ['jpg', [0xff, 0xd8]],
+    ['png', [0x89, 0x50, 0x4e, 0x47]],
+    ['html', '<!DOCTYPE HTML><html><body>Falha</body></html>'],
+    ['errado', '%PDF-1.7'],
+  ]);
+  const config = {
+    baseUrl: 'https://legado.test', outDir, delayMs: 0,
+    jobs: [...contents.keys()].map((name) => ({
+      name, path: `/${name}`, format: 'file', expect: { html: 'xml', errado: 'jpg' }[name] ?? name,
+      ext: { html: 'xml', errado: 'jpg' }[name] ?? name,
+    })),
+  };
+  const calls = [];
+  const contextFactory = stubContext((url) => {
+    const name = url.pathname.slice(1);
+    calls.push(name);
+    return contents.get(name);
+  });
+  await run(config, { contextFactory, out: quiet });
+  assert.deepEqual(calls, [...contents.keys()]);
+  assert.deepEqual((await readdir(outDir)).sort(), ['jpg', 'manifest.jsonl', 'pdf', 'png', 'xml', 'zip']);
+  for (const ext of ['xml', 'pdf', 'zip', 'jpg', 'png']) {
+    assert.deepEqual(await readFile(path.join(outDir, ext, `all.${ext}`)), Buffer.from(contents.get(ext)));
+  }
+  const manifest = await manifestOf(outDir);
+  assert.deepEqual(manifest.filter((row) => !row.ok).map(({ job, reason }) => [job, reason]),
+    [['html', 'conteudo-inesperado'], ['errado', 'conteudo-inesperado']]);
+  const rows = [];
+  await status(config, { out: { log: (line) => rows.push(line) } });
+  assert.equal(rows.filter((line) => line.includes('1 recusados por conteúdo')).length, 2);
+  calls.length = 0;
+  contents.set('errado', [0xff, 0xd8]);
+  await run(config, { contextFactory, out: quiet });
+  assert.deepEqual(calls, ['html', 'errado']);
+  assert.deepEqual(await readFile(path.join(outDir, 'errado', 'all.jpg')), Buffer.from([0xff, 0xd8]));
+});
+
+test('job binário reconhece a página de login e repete a unidade após reentrada', async (t) => {
+  const outDir = await outputDir(t);
+  const config = {
+    baseUrl: 'https://legado.test', outDir, delayMs: 0,
+    jobs: [{ name: 'dacte', path: '/dacte.php', format: 'file', ext: 'pdf', expect: 'pdf' }],
+  };
+  const form = '<html><input name="senha"></html>';
+  await assert.rejects(() => run(config, { contextFactory: stubContext(() => form), out: quiet }), /Sessão expirada/);
+  assert.deepEqual(await readdir(outDir), []);
+
+  let logins = 0;
+  const contextFactory = stubContext(() => logins ? '%PDF-1.7' : `<HTML>${' '.repeat(5000)}<script>js_p455 = 'token'</script></HTML>`);
+  await run(config, { contextFactory, out: quiet, relogin: async () => { logins++; } });
+  assert.equal(logins, 1);
+  assert.equal(await readFile(path.join(outDir, 'dacte', 'all.pdf'), 'utf8'), '%PDF-1.7');
+  assert.deepEqual((await manifestOf(outDir)).map(({ ok }) => ok), [true]);
 });

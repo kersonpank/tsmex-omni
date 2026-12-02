@@ -33,9 +33,9 @@ export function actionWordIn(url, allowedWords = []) {
   return null;
 }
 
-/** Converte o caminho do job ("/rota/{id}/itens") numa expressão exata (cada {x} = um segmento). */
+/** Converte o caminho do job em expressão exata, com variáveis contidas no próprio segmento. */
 export function pathPattern(template) {
-  const escaped = template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{[a-zA-Z_]+\}/g, '[^/]+');
+  const escaped = template.replace(/[.*+?^$()|[\]\\]/g, '\\$&').replace(/\{[a-zA-Z_][a-zA-Z0-9_]*\}/g, '[^/]+');
   return new RegExp(`^${escaped}$`);
 }
 
@@ -58,18 +58,22 @@ function reviewedWords(job) {
 export function createGuard(config) {
   const origin = new URL(config.baseUrl).origin;
   const allowed = config.jobs.map((j) => ({ name: j.name, re: pathPattern(j.path), words: reviewedWords(j) }));
+  const names = new Set();
   for (const job of config.jobs) {
-    const sample = new URL(job.path.replace(/\{[a-zA-Z_]+\}/g, 'x'), origin);
+    if (typeof job.name !== 'string' || !job.name.trim()) throw new GuardError('Todo job precisa de um nome.');
+    if (names.has(job.name)) throw new GuardError(`Nome de job repetido: "${job.name}".`);
+    names.add(job.name);
+    const sample = new URL(job.path.replace(/\{[a-zA-Z_][a-zA-Z0-9_]*\}/g, 'x'), origin);
     for (const [k, v] of Object.entries(job.query ?? {})) sample.searchParams.set(k, String(v));
     const hit = actionWordIn(sample.toString(), reviewedWords(job));
     if (hit) throw new GuardError(`Job "${job.name}" recusado: "${hit.part}" tem a palavra de ação "${hit.word}". O extrator só lê (se foi conferido que é só leitura, declare reviewedReadOnly com o motivo).`);
   }
   return {
-    check(url, method = 'GET') {
+    check(url, method = 'GET', jobName) {
       if (method !== 'GET') throw new GuardError(`Só GET é permitido (pedido: ${method}).`);
       const u = new URL(url);
       if (u.origin !== origin) throw new GuardError(`Origem fora da configuração: ${u.origin}`);
-      const job = allowed.find((a) => a.re.test(u.pathname));
+      const job = allowed.find((a) => (jobName === undefined || a.name === jobName) && a.re.test(u.pathname));
       if (!job) throw new GuardError(`Caminho fora da lista fechada: ${u.pathname}`);
       const hit = actionWordIn(url, job.words);
       if (hit) throw new GuardError(`Bloqueado: "${hit.part}" tem a palavra de ação "${hit.word}".`);

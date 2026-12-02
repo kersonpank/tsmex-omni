@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
+import type { Prisma } from '@prisma/client';
 import prisma from '../../../lib/prisma.js';
 import { isValidAccessKey, parseFiscalXml } from './parseFiscalXml.js';
 import { importExternalFiscalXml, externalNumberingSummary } from './importExternalFiscal.js';
@@ -29,6 +30,50 @@ function cancelXml(series: number, number: number): string {
     return `<procEventoCTe xmlns="http://www.portalfiscal.inf.br/cte"><eventoCTe><infEvento><chCTe>${k}</chCTe><dhEvento>2026-10-03T08:00:00-03:00</dhEvento><tpEvento>110111</tpEvento><nSeqEvento>1</nSeqEvento></infEvento></eventoCTe>
 <retEventoCTe><infEvento><cStat>135</cStat><nProt>135260000000099</nProt><dhRegEvento>2026-10-03T08:00:02-03:00</dhRegEvento></infEvento></retEventoCTe></procEventoCTe>`;
 }
+
+it('grava legacyRef na criação e preenche apenas referências vazias em documentos existentes', async (t) => {
+    const refs = new Map<string, string | null>();
+    const cte = prisma.orderFreightCalculation;
+    const mdfe = prisma.manifestFiscalDocument;
+    const external = prisma.externalFiscalDocument;
+    const findCte = cte.findFirst;
+    const findMdfe = mdfe.findFirst;
+    const { create, updateMany } = external;
+    t.after(() => {
+        cte.findFirst = findCte;
+        mdfe.findFirst = findMdfe;
+        Object.assign(external, { create, updateMany });
+    });
+    const createStub = async ({ data }: Prisma.ExternalFiscalDocumentCreateArgs) => {
+        if (refs.has(data.accessKey)) throw Object.assign(new Error('Chave de acesso duplicada'), { code: 'P2002' });
+        refs.set(data.accessKey, data.legacyRef ?? null);
+    };
+    const update = t.mock.fn(async ({ where, data }: Prisma.ExternalFiscalDocumentUpdateManyArgs) => {
+        const accessKey = String(where?.accessKey);
+        if (!where?.OR?.some((clause) => clause.legacyRef === refs.get(accessKey))) return { count: 0 };
+        assert.ok(typeof data.legacyRef === 'string');
+        refs.set(accessKey, data.legacyRef);
+        return { count: 1 };
+    });
+    Object.assign(cte, { findFirst: async () => null });
+    Object.assign(mdfe, { findFirst: async () => null });
+    Object.assign(external, { create: createStub, updateMany: update });
+
+    assert.equal((await importExternalFiscalXml(cteXml(1, 10), { legacyRef: 'cte:182466' })).result, 'created');
+    assert.equal(refs.get(key('57', 1, 10)), 'cte:182466');
+    assert.equal((await importExternalFiscalXml(cteXml(1, 10), { legacyRef: 'cte:999' })).result, 'duplicate');
+    assert.equal(refs.get(key('57', 1, 10)), 'cte:182466');
+
+    for (const [number, emptyRef] of [[11, null], [12, '']] as const) {
+        const accessKey = key('57', 1, number);
+        refs.set(accessKey, emptyRef);
+        assert.equal((await importExternalFiscalXml(cteXml(1, number))).result, 'duplicate');
+        assert.equal(refs.get(accessKey), emptyRef);
+        assert.equal((await importExternalFiscalXml(cteXml(1, number), { legacyRef: `cte:${number}` })).result, 'duplicate');
+        assert.equal(refs.get(accessKey), `cte:${number}`);
+    }
+    assert.equal(update.mock.callCount(), 3);
+});
 
 describe('documentos fiscais externos (legado)', () => {
     before(async () => { await prisma.externalFiscalDocument.deleteMany({ where: { emitterCnpj: CNPJ } }); });

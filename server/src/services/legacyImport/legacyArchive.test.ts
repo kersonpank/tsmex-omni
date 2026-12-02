@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import prisma from '../../lib/prisma.js';
+import { legacyIdFromFileName } from './fileName.js';
 import { archiveLegacyRows, detectKeyColumn, legacyArchiveSummary, parseLegacyExport, searchLegacyArchive } from './legacyArchive.js';
 
+const detail = { Numero: '142', totregs: 2, notas: [{ totregs: 1 }, { Chave: '123' }], ctes: [{ numero: 8 }], manifestos: [] };
+
+it('lê o objeto inteiro do detalhe como uma linha com suas coleções', () => {
+    assert.deepEqual(parseLegacyExport(JSON.stringify(detail), { whole: true }), [detail]);
+    assert.throws(() => parseLegacyExport('[]', { whole: true }), /objeto JSON/);
+});
+
 describe('arquivo do legado', () => {
-    const clean = () => prisma.legacyRecord.deleteMany({ where: { entity: { in: ['pedidos_teste', 'titulos_teste'] } } });
+    const clean = () => prisma.legacyRecord.deleteMany({ where: { entity: { in: ['pedidos_teste', 'titulos_teste', 'detalhe_objeto_inteiro'] } } });
     before(clean);
     after(clean);
 
@@ -64,5 +72,15 @@ describe('arquivo do legado', () => {
         assert.equal((await searchLegacyArchive({ entity: 'titulos_teste' })).total, 2);
         const summary = await legacyArchiveSummary();
         assert.deepEqual(summary.filter((s) => s.entity.endsWith('_teste')).map((s) => [s.entity, s.count]), [['pedidos_teste', 2], ['titulos_teste', 2]]);
+    });
+
+    it('arquiva o detalhe sob o ID do arquivo sem alterar suas chaves e dados', async () => {
+        const entity = 'detalhe_objeto_inteiro';
+        const sourceFile = 'id-7-p1.json';
+        const rows = parseLegacyExport(JSON.stringify(detail), { whole: true });
+        const result = await archiveLegacyRows(entity, rows, { sourceFile, metaKey: 'totregs', legacyKey: legacyIdFromFileName(sourceFile) });
+        assert.deepEqual([result.total, result.created], [1, 1]);
+        const stored = await prisma.legacyRecord.findMany({ where: { entity }, select: { legacyKey: true, data: true } });
+        assert.deepEqual(stored, [{ legacyKey: '7', data: detail }]);
     });
 });

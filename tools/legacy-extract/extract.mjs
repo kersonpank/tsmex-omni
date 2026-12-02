@@ -18,7 +18,7 @@ import { appendFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promise
 import path from 'node:path';
 import readline from 'node:readline/promises';
 import { createGuard, GuardError } from './guard.mjs';
-import { expandJob } from './plan.mjs';
+import { expandJob, templateVariables } from './plan.mjs';
 import { cookieContext, loginWithForm } from './session.mjs';
 import { repairLegacyJson } from './repair.mjs';
 
@@ -40,10 +40,24 @@ export async function loadConfig(file) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
+const parseJson = (body) => JSON.parse(repairLegacyJson(body).replace(/^\uFEFF/, ''));
+const signatures = new Map([
+  ['pdf', Buffer.from('%PDF')],
+  ['zip', Buffer.from('PK')],
+  ['jpg', Buffer.from([0xff, 0xd8])],
+  ['png', Buffer.from([0x89, 0x50, 0x4e, 0x47])],
+]);
+const htmlStart = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
 
 function getPath(obj, dotted) {
   if (!dotted) return obj;
-  return dotted.split('.').reduce((n, k) => (n == null ? undefined : n[k]), obj);
+  return dotted.split('.').reduce((n, k) => (n == null || !Object.hasOwn(n, k) ? undefined : n[k]), obj);
+}
+
+function matchesExpected(expect, body, prefix) {
+  if (expect === 'xml') return prefix.trimStart().startsWith('<') && !htmlStart.test(prefix);
+  const signature = signatures.get(expect);
+  return body.subarray(0, signature.length).equals(signature);
 }
 
 async function readManifest(outDir) {
@@ -65,7 +79,7 @@ async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
     const url = new URL(unit.path, config.baseUrl);
     for (const [k, v] of Object.entries(unit.query)) url.searchParams.set(k, v);
     if (paged) url.searchParams.set(paged, String(page));
-    guard.check(url.toString(), 'GET'); // lista fechada + palavras de ação: antes de QUALQUER pedido
+    guard.check(url.toString(), 'GET', job.name); // lista fechada + palavras de ação: antes de QUALQUER pedido
 
     let res;
     for (let attempt = 1; ; attempt++) {
@@ -83,14 +97,23 @@ async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
     const type = res.headers()['content-type'] ?? '';
     // Sessão vencida: o legado redireciona/devolve a tela de login (HTML) onde esperávamos dados.
     // O legado também responde 200 com uma linha "sessão expirou" dentro do JSON.
-    const expiredText = config.expiredPattern && new RegExp(config.expiredPattern, 'i').test(body.subarray(0, 4000).toString('utf8'));
-    if (expiredText || status === 401 || status === 403 || (status >= 300 && status < 400) || (job.format === 'json' && /text\/html/.test(type))) {
+    const prefix = body.subarray(0, 4000).toString('utf8');
+    const expiredText = config.expiredPattern && new RegExp(config.expiredPattern, 'i').test(prefix);
+    const binaryLogin = job.format !== 'json' && job.format !== 'csv' && /<html\b/i.test(prefix)
+      && /\bjs_p455\b|<input\b[^>]*\b(?:type|name|id)\s*=\s*["']?(?:password|senha)\b/i.test(body.toString('utf8'));
+    if (expiredText || binaryLogin || status === 401 || status === 403 || (status >= 300 && status < 400) || (job.format === 'json' && /text\/html/.test(type))) {
       throw new SessionExpired(`Sessão expirada ou sem permissão em ${job.name} (HTTP ${status}). Rode "login" de novo e depois "run" (continua de onde parou).`);
     }
     if (status !== 200) {
       await log({ job: job.name, id, status, ok: false, path: url.pathname });
       out.warn(`  ⚠️  ${job.name}/${id}: HTTP ${status} (anotado; siga e confira depois)`);
       break;
+    }
+    if (job.expect && !matchesExpected(job.expect, body, prefix)) {
+      await log({ job: job.name, id, status, ok: false, reason: 'conteudo-inesperado', path: url.pathname });
+      out.warn(`  ⚠️  ${job.name}/${id}: conteúdo inesperado (esperava ${job.expect})`);
+      await sleep(config.delayMs);
+      continue;
     }
 
     let items = null;
@@ -99,7 +122,7 @@ async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
       // O legado às vezes devolve JSON malformado (caractere de controle/aspas de um cadastro). O arquivo
       // é guardado como veio mesmo assim; o importador repara a leitura. A paginação continua.
       let parsed = null;
-      try { parsed = JSON.parse(repairLegacyJson(body)); } catch (err) { parseError = err.message.slice(0, 160); }
+      try { parsed = parseJson(body); } catch (err) { parseError = err.message.slice(0, 160); }
       const list = parsed == null ? null : getPath(parsed, job.listPath);
       // `metaKey`: linha de totais que o legado mistura aos registros (ex.: { totregs }). Não conta como item.
       items = Array.isArray(list) ? list.filter((x) => !(job.metaKey && x && typeof x === 'object' && job.metaKey in x)).length : null;
@@ -114,23 +137,98 @@ async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
     const file = path.join(config.outDir, job.name, `${id}.${ext}`);
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, body);
-    await log({ job: job.name, id, status, ok: true, bytes: body.length, sha256: hash, items, ...(parseError ? { parseError } : {}), file: path.relative(config.outDir, file), path: url.pathname });
+    await log({
+      job: job.name, id, status, ok: true, bytes: body.length, sha256: hash, items,
+      ...(parseError ? { parseError } : {}), file: path.relative(config.outDir, file), path: url.pathname,
+      ...(unit.fields ? { fields: unit.fields } : {}), ...(unit.ref === undefined ? {} : { ref: unit.ref }),
+    });
+    done.add(`${job.name}/${id}`);
     out.log(`  ${parseError ? '⚠️' : '✓'} ${job.name}/${id} (${body.length} bytes${items != null ? `, ${items} itens` : ''}${parseError ? `, JSON inválido: ${parseError}` : ''})`);
     await sleep(config.delayMs);
     if (!paged) break;
   }
 }
 
-/** ids para jobs de detalhe: lidos dos arquivos já baixados de outro job. */
-async function idsFrom(config, split) {
-  const dir = path.join(config.outDir, split.fromJob);
-  if (!existsSync(dir)) throw new Error(`O job "${split.fromJob}" precisa rodar antes (ids para detalhe).`);
-  const ids = new Set();
-  for (const f of (await readdir(dir)).filter((n) => n.endsWith('.json'))) {
-    const list = getPath(JSON.parse(await readFile(path.join(dir, f), 'utf8')), split.listPath);
-    for (const item of Array.isArray(list) ? list : []) if (item?.[split.idField] != null) ids.add(String(item[split.idField]));
+/** Arquivos de dependências já baixadas. Uma leitura ilegível não impede aproveitar as demais. */
+async function* jsonFiles(config, name, out, pattern = /\.json$/i) {
+  const dir = path.join(config.outDir, name);
+  let files;
+  try {
+    files = await readdir(dir);
+  } catch {
+    out.warn(`  ⚠️  ${name}: pasta de origem indisponível. Confira se o job já rodou.`);
+    return;
   }
-  return [...ids];
+  for (const file of files.sort()) {
+    const match = pattern.exec(file);
+    if (!match) continue;
+    try {
+      yield { value: parseJson(await readFile(path.join(dir, file))), fileId: match[1] };
+    } catch {
+      out.warn(`  ⚠️  ${name}/${file}: JSON ilegível (ignorado)`);
+    }
+  }
+}
+
+function fieldsFrom(item, mapping = {}) {
+  return Object.fromEntries(Object.entries(mapping).flatMap(([variable, field]) => {
+    const value = getPath(item, field);
+    return value == null ? [] : [[variable, value]];
+  }));
+}
+
+async function lookupIndex(config, lookup, out) {
+  const byFileId = new Map();
+  const byKey = new Map();
+  for await (const { value, fileId } of jsonFiles(config, lookup.job, out, /^id-(.+?)(?:-p\d+)?\.json$/i)) {
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) continue;
+    const key = lookup.key ? getPath(value, lookup.key) : undefined;
+    const fields = fieldsFrom(value, lookup.fields);
+    if (!byFileId.has(fileId)) byFileId.set(fileId, fields);
+    if (key != null && !byKey.has(String(key))) byKey.set(String(key), fields);
+  }
+  return { byFileId, byKey };
+}
+
+/** Identifica unidades únicas, filtrando as origens e resolvendo as variáveis de cada item. */
+async function idsFrom(config, job, split, out) {
+  const sources = Array.isArray(split.fromJob) ? split.fromJob : [split.fromJob];
+  const where = Object.entries(split.where ?? {}).map(([field, expression]) => [field, new RegExp(expression)]);
+  const lookup = split.lookup && await lookupIndex(config, split.lookup, out);
+  const refFields = Object.fromEntries(templateVariables(job.fileRef)
+    .filter((name) => !['id', 'inicio', 'fim'].includes(name) && !Object.hasOwn(job.vars ?? {}, name))
+    .map((name) => [name, name]));
+  const fields = new Map();
+  const skipped = new Set();
+
+  for (const name of sources) {
+    for await (const { value } of jsonFiles(config, name, out)) {
+      const list = getPath(value, split.listPath);
+      const items = Array.isArray(list) ? list : !split.listPath && list && typeof list === 'object' ? [list] : [];
+      for (const item of items) {
+        const rawId = getPath(item, split.idField);
+        if (rawId == null) continue;
+        const id = String(rawId);
+        if (fields.has(id) || !where.every(([field, pattern]) => {
+          const value = getPath(item, field);
+          return value != null && pattern.test(String(value));
+        })) continue;
+        if (!id || /[\\/\u0000]/.test(id)) {
+          out.warn(`  ⚠️  ${job.name}: id de origem vazio ou inválido (ignorado)`);
+          continue;
+        }
+        const joinKey = lookup ? getPath(item, split.lookup.on) : undefined;
+        const joined = joinKey == null ? undefined : lookup.byFileId.get(String(joinKey)) ?? lookup.byKey.get(String(joinKey));
+        if (lookup && !joined) {
+          skipped.add(id);
+          continue;
+        }
+        skipped.delete(id);
+        fields.set(id, { ...fieldsFrom(item, refFields), ...fieldsFrom(item, split.fields), ...joined });
+      }
+    }
+  }
+  return { __ids: [...fields.keys()], __fields: fields, skipped };
 }
 
 export async function run(config, { only, contextFactory, out = console, relogin } = {}) {
@@ -140,12 +238,19 @@ export async function run(config, { only, contextFactory, out = console, relogin
   const done = new Set((await readManifest(config.outDir)).filter((e) => e.ok && !e.empty).map((e) => `${e.job}/${e.id}`));
   const log = (entry) => appendFile(path.join(config.outDir, 'manifest.jsonl'), JSON.stringify({ ...entry, at: new Date().toISOString() }) + '\n');
   const ctx = await (contextFactory ?? defaultContext)(config);
+  let skippedCount = 0;
   try {
     for (const job of config.jobs) {
       if (only && !only.includes(job.name)) continue;
+      if (job.expect && job.expect !== 'xml' && !signatures.has(job.expect)) throw new Error(`Job "${job.name}": expect inválido (${job.expect}).`);
       out.log(`▶ ${job.name}`);
       const idSource = job.split?.type === 'ids' ? job.split : job.split?.forEachId;
-      const extra = idSource ? { __ids: await idsFrom(config, idSource) } : {};
+      const { skipped, ...extra } = idSource ? await idsFrom(config, job, idSource, out) : {};
+      for (const id of skipped ?? []) {
+        await log({ job: job.name, id: `id-${id}`, ok: false, skipped: true, reason: 'juncao-ausente' });
+        out.warn(`  ⚠️  ${job.name}/id-${id}: sem par em ${idSource.lookup.job} (pulado)`);
+        skippedCount++;
+      }
       for (const unit of expandJob(job, extra)) {
         try {
           await fetchUnit(ctx, guard, config, job, unit, done, log, out);
@@ -162,6 +267,7 @@ export async function run(config, { only, contextFactory, out = console, relogin
   } finally {
     await ctx.dispose();
   }
+  if (skippedCount) out.warn(`${skippedCount} itens pulados por falta de junção.`);
 }
 
 async function defaultContext(config) {
@@ -186,17 +292,26 @@ async function login(config) {
   console.log(`Sessão salva em ${config.sessionFile} (não compartilhe: é o seu login).`);
 }
 
-async function status(config) {
+export async function status(config, { out = console } = {}) {
   const entries = await readManifest(config.outDir);
   const by = new Map();
   for (const e of entries) {
-    const s = by.get(e.job) ?? { ok: 0, fail: 0, bytes: 0, items: 0 };
-    if (e.ok) { s.ok++; s.bytes += e.bytes ?? 0; s.items += e.items ?? 0; } else s.fail++;
+    const s = by.get(e.job) ?? { ok: 0, fail: 0, bytes: 0, items: 0, unexpected: 0, skipped: 0 };
+    if (e.ok) { s.ok++; s.bytes += e.bytes ?? 0; s.items += e.items ?? 0; }
+    else if (e.reason === 'conteudo-inesperado') s.unexpected++;
+    else if (e.reason === 'juncao-ausente') s.skipped++;
+    else s.fail++;
     by.set(e.job, s);
   }
   for (const job of config.jobs) {
     const s = by.get(job.name);
-    console.log(`${job.name.padEnd(24)} ${s ? `${s.ok} arquivos, ${s.items} itens, ${(s.bytes / 1e6).toFixed(1)} MB${s.fail ? `, ${s.fail} falhas` : ''}` : 'não rodou'}`);
+    const counts = s && [
+      `${s.ok} arquivos`, `${s.items} itens`, `${(s.bytes / 1e6).toFixed(1)} MB`,
+      ...(s.fail ? [`${s.fail} falhas`] : []),
+      ...(s.unexpected ? [`${s.unexpected} recusados por conteúdo`] : []),
+      ...(s.skipped ? [`${s.skipped} pulados por falta de junção`] : []),
+    ];
+    out.log(`${job.name.padEnd(24)} ${counts ? counts.join(', ') : 'não rodou'}`);
   }
 }
 

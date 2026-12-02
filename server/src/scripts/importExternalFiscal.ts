@@ -3,7 +3,7 @@
  * legado). Idempotente: pode rodar de novo sobre a mesma pasta (o que já entrou vira "duplicate").
  *
  * Uso (DATABASE_URL no ambiente):
- *   node dist/scripts/importExternalFiscal.js /caminho/da/pasta [--dry-run] [--source LEGADO] [--note "export 21/10"] [--report relatorio.csv]
+ *   node dist/scripts/importExternalFiscal.js /caminho/da/pasta [--dry-run] [--source LEGADO] [--note "export 21/10"] [--report relatorio.csv] [--legacy-ref-prefix cte]
  *   npx tsx src/scripts/importExternalFiscal.ts ...   (desenvolvimento)
  *
  * - Varre a pasta recursivamente por *.xml; importa documentos primeiro e eventos depois.
@@ -14,6 +14,7 @@
 import { readdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import prisma from '../lib/prisma.js';
+import { legacyIdFromFileName } from '../services/legacyImport/fileName.js';
 import { importExternalFiscalXml, externalNumberingSummary } from '../services/fiscal/external/importExternalFiscal.js';
 import { FiscalXmlError, parseFiscalXml } from '../services/fiscal/external/parseFiscalXml.js';
 
@@ -40,6 +41,10 @@ async function main() {
     const dryRun = process.argv.includes('--dry-run');
     const sourceSystem = arg('--source') ?? 'LEGADO';
     const sourceNote = arg('--note') ?? null;
+    const legacyRefPrefix = arg('--legacy-ref-prefix');
+    if (process.argv.includes('--legacy-ref-prefix') && !/^[a-z0-9_-]+$/i.test(legacyRefPrefix ?? '')) {
+        throw new Error('Informe um prefixo válido em --legacy-ref-prefix (ex.: cte ou mdfe).');
+    }
     const reportPath = arg('--report') ?? `import-fiscal-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
 
     const files = await listXml(path.resolve(dir));
@@ -53,7 +58,7 @@ async function main() {
     const counts: Record<string, number> = {};
     const lines = ['arquivo,resultado,chave,detalhe'];
     let done = 0;
-    for (const { file, xml } of ordered) {
+    for (const { file, xml, isEvent } of ordered) {
         let result: string;
         let key = '';
         let detail = '';
@@ -71,10 +76,15 @@ async function main() {
                 detail = err instanceof FiscalXmlError ? err.message : String(err);
             }
         } else {
-            const outcome = await importExternalFiscalXml(xml, { sourceSystem, sourceNote });
+            const legacyId = legacyRefPrefix && !isEvent ? legacyIdFromFileName(file) : undefined;
+            const legacyRef = legacyId ? `${legacyRefPrefix}:${legacyId}` : null;
+            const outcome = await importExternalFiscalXml(xml, { sourceSystem, sourceNote, legacyRef });
             result = outcome.result;
             key = 'accessKey' in outcome ? outcome.accessKey : '';
             detail = outcome.result === 'rejected' ? outcome.reason : 'tpEvento' in outcome ? `evento ${outcome.tpEvento}` : '';
+            if (legacyRefPrefix && !legacyRef && (result === 'created' || result === 'duplicate')) {
+                detail = 'Nome de arquivo sem ID do legado.';
+            }
         }
         counts[result] = (counts[result] ?? 0) + 1;
         lines.push([csv(path.relative(dir, file)), csv(result), csv(key), csv(detail)].join(','));

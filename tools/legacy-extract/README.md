@@ -12,7 +12,8 @@ financeiro e o que mais as listagens dele devolvem. Usa o login da própria empr
   para ações (gerar pedido da NF-e, enviar boleto, consultar NF-e na SEFAZ), por isso a guarda vem
   antes de tudo.
 - **Exceção só com motivo escrito:** `reviewedReadOnly: { words, reason }`, quando um filtro de leitura
-  tem nome de ação (ex.: `canceladas=N`).
+  tem nome de ação (ex.: `canceladas=N`). Cada exceção vale para o job que a declarou, inclusive
+  quando dois jobs usam o mesmo caminho.
 - **Só GET**, um pedido por vez, com pausa (`delayMs`), para não pesar no sistema.
 - **O único POST é o login**, num endereço fixo da configuração. Usuário e senha vêm de
   `LEGADO_USUARIO`/`LEGADO_SENHA` (ambiente), nunca de arquivo.
@@ -36,14 +37,76 @@ node tools/legacy-extract/extract.mjs status --config tools/legacy-extract/legad
 - **Montar a lista de caminhos:** `har-to-config.mjs captura.har` gera um rascunho a partir de uma
   navegação gravada (DevTools → Network → Save all as HAR), já sem os caminhos de ação. Revise cada job.
 
+### Detalhes, documentos e comprovantes
+
+- `split.type: "ids"` lê IDs de `split.idField` nos arquivos de `split.fromJob`, que aceita um nome
+  ou uma lista de jobs. `split.listPath` aponta para uma coleção dentro do JSON. Com o caminho vazio,
+  uma raiz objeto conta como um item. O extrator elimina IDs repetidos.
+- `split.where` aplica todas as expressões regulares aos campos do item. Por exemplo,
+  `"where": {"temImagens": "^[1-9]"}` seleciona pedidos com imagens.
+- `split.fields` mapeia nomes de variáveis para campos do item. `split.lookup` busca outro objeto já
+  baixado e mapeia seus campos da mesma forma. `on` é o campo do item de origem, e a busca aceita o
+  ID no nome do arquivo do job consultado ou o valor do campo `key`. Coloque os jobs de origem e de
+  consulta antes dos jobs que usam esses dados na configuração.
+- `job.vars` define variáveis constantes. `{id}`, as constantes e as variáveis do item ou da junção
+  podem ser usadas no caminho e nos valores dos parâmetros.
+- Em jobs de arquivos (`format: "file"`), `ext` define a extensão e `expect` confere a assinatura do
+  conteúdo (`xml`, `pdf`, `zip`, `jpg` ou `png`). `status` conta as recusas por `conteudo-inesperado`
+  e os itens pulados por falta de junção. Uma tela de login num download aciona a reentrada da sessão.
+
+Neste exemplo, `pedido_imagens` contém a lista retornada por `acha_imagens.php`, e `pedido_pessoas`
+contém o objeto de `acha_pessoas.php` salvo por ID do pedido. Substitua `EMPRESA` pelo `idalfa` do legado.
+
+```json
+{
+  "name": "pedido_imagem_arquivo",
+  "path": "/mobile/includes/imagens/{idalfa}/pedidos/{anomes}/{id}_{md5}.jpg",
+  "format": "file",
+  "ext": "jpg",
+  "expect": "jpg",
+  "vars": {"idalfa": "EMPRESA"},
+  "split": {
+    "type": "ids",
+    "fromJob": "pedido_imagens",
+    "listPath": "",
+    "idField": "imagemid",
+    "fields": {"pedido": "pedido"},
+    "lookup": {
+      "job": "pedido_pessoas",
+      "on": "pedido",
+      "key": "pedido",
+      "fields": {"anomes": "anomes", "md5": "md5_rand"}
+    }
+  },
+  "fileRef": "pedido:{pedido}"
+}
+```
+
+O comprovante fica em `pedido_imagem_arquivo/id-<imagemid>.jpg`. A linha dele em `manifest.jsonl`
+guarda as variáveis resolvidas em `fields` e a referência `pedido:<codigo>` em `ref`. Mantenha o
+manifesto junto das pastas em `outDir` para que a carga consiga associar os comprovantes aos pedidos.
+
 ## Depois de baixar: carregar no TSM
 
-Um comando carrega todos os jobs, com a chave de cada um (`archiveKey`, pode ser composta) e sem a
-linha de totais (`metaKey`):
+O comando carrega os jobs na ordem de listagens, detalhes, XMLs e arquivos binários.
 
 ```bash
 DATABASE_URL=... node tools/legacy-extract/load.mjs --config tools/legacy-extract/legado.config.json
 ```
+
+1. **Listagens JSON/CSV** usam `archiveKey` (simples ou composta) e descartam linhas de totais por `metaKey`.
+2. **Detalhes JSON** com `archiveWhole: true` guardam o objeto inteiro e suas coleções no `LegacyRecord`,
+   usando o ID do nome do arquivo como `legacyKey`. Para detalhes que continuam em linhas, `archiveIdField`
+   pode acrescentar o ID de origem a cada linha.
+3. **XMLs fiscais** com `ext: "xml"` são carregados no `ExternalFiscalDocument`. Use `fiscalRef: "cte"`
+   ou `fiscalRef: "mdfe"` para gravar a referência pelo ID do arquivo (por exemplo, `cte:182466`).
+   Jobs com `ext: "zip"` passam pelo `unzip` antes da importação. A conferência fica em
+   `conferencia-fiscal.csv` na pasta do job. Eventos são aplicados depois dos documentos de cada carga.
+4. **PDFs e imagens** (`ext: "pdf"`, `"jpg"`, `"png"`) vão para o object storage configurado no TSM,
+   com metadados no `LegacyFile`. Para DACTE e DAMDFE, configure `fileRef: "cte:{id}"` e
+   `fileRef: "mdfe:{id}"`, respectivamente. A referência une o PDF ao XML importado. A carga lê o
+   manifesto e usa a chave fixa `legado/<entity>/<legacyKey>.<ext>`. Arquivos com o mesmo SHA-256
+   são reaproveitados.
 
 Se num mesmo arquivo a chave se repetir com conteúdo diferente, o importador **recusa** em vez de
 perder linha. Exemplo real: um cliente com várias unidades usa `codigo+documento`, e uma viagem com
@@ -56,14 +119,15 @@ Ou job a job:
 node server/dist/scripts/importLegacyArchive.js pedidos  research/legado/extract/pedidos
 node server/dist/scripts/importLegacyArchive.js cotacoes research/legado/extract/cotacoes
 node server/dist/scripts/importLegacyArchive.js financeiro_receitas research/legado/extract/financeiro_receitas --key codigo
-node server/dist/scripts/importExternalFiscal.js research/legado/xml               # XML de CT-e/MDF-e
+node server/dist/scripts/importLegacyArchive.js viagem_itens research/legado/extract/viagem_itens --whole
+node server/dist/scripts/importExternalFiscal.js research/legado/extract/cte_xml --legacy-ref-prefix cte
+node server/dist/scripts/importLegacyFiles.js cte_dacte research/legado/extract/cte_dacte --ref-prefix cte
+node server/dist/scripts/importLegacyFiles.js pedido_imagem_arquivo research/legado/extract/pedido_imagem_arquivo --ref-prefix pedido --ref-field pedido
 node server/dist/scripts/importLegacyMasterData.js persons pessoas.csv --dry-run    # cadastros vivos
 ```
 
 **XML de CT-e:** o job de download em lote por emitente e mês (`split.months` + `forEachId` vindo do
-job de empresas) baixa um `.zip` por emitente/mês. Extraia os zips e carregue com
-`importExternalFiscal.js` (documentos e eventos de cancelamento). Emitente sem movimento no mês volta
-com zip vazio.
+job de empresas) baixa um `.zip` por emitente/mês. Emitente sem movimento no mês volta com zip vazio.
 
 ### Promover o arquivo para cadastros reais
 

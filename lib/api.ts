@@ -1437,6 +1437,13 @@ export interface ExternalFiscalDocumentRow {
     totalValue: string | null;
     takerDocument: string | null;
     sourceSystem: string;
+    legacyRef: string | null;
+    hasPdf: boolean;
+}
+
+export interface LegacyFileDownload {
+    downloadUrl: string;
+    expiresInSeconds: number;
 }
 
 export interface NumberingSeriesRow {
@@ -1469,12 +1476,16 @@ export const externalFiscalApi = {
         );
         return response.data;
     },
-    list: async (params: { q?: string; model?: 'CTE' | 'MDFE'; page?: number; pageSize?: number }) => {
+    list: async (params: { q?: string; model?: 'CTE' | 'MDFE'; emitterCnpj?: string; legacyRef?: string; page?: number; pageSize?: number }) => {
         const response = await api.get<ApiResponse<ExternalFiscalDocumentRow[]> & { total: number; page: number; pageSize: number }>('/fiscal/external-documents', { params });
         return response.data;
     },
     downloadXml: async (accessKey: string) => {
         const response = await api.get<Blob>(`/fiscal/external-documents/${accessKey}/xml`, { responseType: 'blob' });
+        return response.data;
+    },
+    pdfUrl: async (accessKey: string) => {
+        const response = await api.get<ApiResponse<LegacyFileDownload>>(`/fiscal/external-documents/${encodeURIComponent(accessKey)}/pdf`);
         return response.data;
     },
     numbering: async () => {
@@ -1521,6 +1532,20 @@ export interface LegacyArchiveRow {
     updatedAt: string;
 }
 
+export interface LegacyFileRow {
+    id: string;
+    entity: string;
+    legacyKey: string;
+    ref: string | null;
+    kind: 'pdf' | 'image';
+    fileName: string;
+    mimeType: string;
+    size: number;
+    sha256: string;
+    importedAt: string;
+    updatedAt: string;
+}
+
 /** Histórico do sistema legado guardado no TSM (tudo que foi exportado de lá). */
 export const legacyArchiveApi = {
     summary: async () => {
@@ -1529,6 +1554,14 @@ export const legacyArchiveApi = {
     },
     search: async (params: { entity?: string; q?: string; page?: number; pageSize?: number }) => {
         const response = await api.get<ApiResponse<{ total: number; page: number; pageSize: number; rows: LegacyArchiveRow[] }>>('/legacy-archive', { params });
+        return response.data;
+    },
+    files: async (params: { ref: string } | { entity: string; legacyKey: string }) => {
+        const response = await api.get<ApiResponse<LegacyFileRow[]>>('/legacy-archive/files', { params });
+        return response.data;
+    },
+    fileUrl: async (id: string) => {
+        const response = await api.get<ApiResponse<LegacyFileDownload>>(`/legacy-archive/files/${encodeURIComponent(id)}/download`);
         return response.data;
     },
     importFile: async (body: { entity: string; content: string; fileName?: string; keyColumn?: string }) => {

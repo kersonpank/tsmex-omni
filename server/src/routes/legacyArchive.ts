@@ -1,5 +1,7 @@
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
+import { getObjectDownloadUrl } from '../lib/objectStorage.js';
+import prisma from '../lib/prisma.js';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { archiveLegacyRows, legacyArchiveSummary, parseLegacyExport, searchLegacyArchive } from '../services/legacyImport/legacyArchive.js';
@@ -27,6 +29,41 @@ router.get('/', async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const q = searchSchema.parse(req.query);
         res.json({ success: true, data: await searchLegacyArchive({ entity: q.entity || undefined, q: q.q, page: q.page, pageSize: q.pageSize }) });
+    } catch (error) {
+        next(error);
+    }
+});
+
+const filesSchema = z.object({
+    ref: z.string().trim().min(1).max(300).optional(),
+    entity: z.string().trim().min(1).max(60).optional(),
+    legacyKey: z.string().trim().min(1).max(200).optional(),
+}).refine(({ ref, entity, legacyKey }) => Boolean(entity) === Boolean(legacyKey) && Boolean(ref || entity), {
+    message: 'Informe ref ou entity e legacyKey.',
+});
+
+router.get('/files', async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const where = filesSchema.parse(req.query);
+        const files = await prisma.legacyFile.findMany({
+            where,
+            omit: { storageKey: true },
+            orderBy: [{ entity: 'asc' }, { legacyKey: 'asc' }],
+        });
+        res.json({ success: true, data: files });
+    } catch (error) {
+        next(error);
+    }
+});
+
+router.get('/files/:id/download', async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const id = z.string().uuid().parse(req.params.id);
+        const file = await prisma.legacyFile.findUnique({ where: { id }, select: { storageKey: true } });
+        if (!file) throw new AppError('Arquivo do legado não encontrado.', 404);
+        const expiresInSeconds = 300;
+        const downloadUrl = await getObjectDownloadUrl(file.storageKey, expiresInSeconds);
+        res.json({ success: true, data: { downloadUrl, expiresInSeconds } });
     } catch (error) {
         next(error);
     }

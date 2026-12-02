@@ -2932,12 +2932,15 @@ model ExternalFiscalDocument {
   events            Json                 @default("[]")
   sourceSystem      String               @default("LEGADO")
   sourceNote        String?
+  /// Referência do documento no legado (ex.: cte:182466).
+  legacyRef         String?
   importedByUserId  String?
   createdAt         DateTime             @default(now())
   updatedAt         DateTime             @updatedAt
 
   @@index([emitterCnpj, model, series, number])
   @@index([issuedAt])
+  @@index([legacyRef])
 }
 
 enum BackupKind {
@@ -2987,5 +2990,24 @@ model LegacyRecord {
 
   @@unique([entity, legacyKey])
   @@index([entity])
+}
+
+/// PDF fiscal ou comprovante de entrega trazido do legado.
+model LegacyFile {
+  id         String   @id @default(uuid())
+  entity     String
+  legacyKey  String
+  ref        String?
+  kind       String
+  fileName   String
+  mimeType   String
+  size       Int
+  sha256     String
+  storageKey String
+  importedAt DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([entity, legacyKey])
+  @@index([ref])
 }
 
