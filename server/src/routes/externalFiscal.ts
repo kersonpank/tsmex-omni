@@ -2,6 +2,7 @@ import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import type { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
+import { getObjectDownloadUrl } from '../lib/objectStorage.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
 import { externalNumberingSummary, importExternalFiscalXml, type ImportOutcome } from '../services/fiscal/external/importExternalFiscal.js';
@@ -49,6 +50,8 @@ router.post('/external-documents/import', ...adminOnly, async (req: AuthRequest,
 
 const listSchema = z.object({
     q: z.string().trim().max(60).optional(),
+    emitterCnpj: z.string().trim().max(32).transform((value) => value.replace(/\D/g, '')).pipe(z.string().min(1).max(14)).optional(),
+    legacyRef: z.string().trim().min(1).max(200).optional(),
     model: z.enum(['CTE', 'MDFE']).optional(),
     status: z.enum(['AUTHORIZED', 'CANCELLED', 'CLOSED']).optional(),
     from: z.coerce.date().optional(),
@@ -68,11 +71,13 @@ router.get('/external-documents', ...adminOnly, async (req: AuthRequest, res: Re
         const where: Prisma.ExternalFiscalDocumentWhereInput = {
             ...(q.model ? { model: q.model } : {}),
             ...(q.status ? { status: q.status } : {}),
+            ...(q.emitterCnpj ? { emitterCnpj: q.emitterCnpj } : {}),
+            ...(q.legacyRef ? { legacyRef: q.legacyRef } : {}),
             ...(Object.keys(issuedAt).length ? { issuedAt } : {}),
             ...(digits
                 ? {
                     OR: [
-                        { accessKey: digits },
+                        ...(digits.length >= 6 ? [{ accessKey: digits.length === 44 ? digits : { contains: digits } }] : []),
                         ...(digits.length <= 9 ? [{ number: Number(digits) }] : []),
                         { senderDocument: digits },
                         { recipientDocument: digits },
@@ -91,7 +96,15 @@ router.get('/external-documents', ...adminOnly, async (req: AuthRequest, res: Re
                 omit: { xml: true },
             }),
         ]);
-        res.json({ success: true, data: rows, total, page: q.page, pageSize: q.pageSize });
+        const refs = [...new Set(rows.flatMap((row) => row.legacyRef ? [row.legacyRef] : []))];
+        const pdfs = refs.length ? await prisma.legacyFile.findMany({
+            where: { kind: 'pdf', ref: { in: refs } },
+            select: { ref: true },
+            distinct: ['ref'],
+        }) : [];
+        const pdfRefs = new Set(pdfs.map((file) => file.ref));
+        const data = rows.map((row) => ({ ...row, hasPdf: pdfRefs.has(row.legacyRef) }));
+        res.json({ success: true, data, total, page: q.page, pageSize: q.pageSize });
     } catch (error) {
         next(error);
     }
@@ -106,6 +119,26 @@ router.get('/external-documents/:accessKey/xml', ...adminOnly, async (req: AuthR
         res.setHeader('Content-Type', 'application/xml; charset=utf-8');
         res.setHeader('Content-Disposition', `attachment; filename="${accessKey}-${doc.model === 'CTE' ? 'cte' : 'mdfe'}.xml"`);
         res.send(doc.xml);
+    } catch (error) {
+        next(error);
+    }
+});
+
+// GET /api/fiscal/external-documents/:accessKey/pdf — URL assinada do DACTE/DAMDFE arquivado.
+router.get('/external-documents/:accessKey/pdf', ...adminOnly, async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const accessKey = String(req.params.accessKey).replace(/\D/g, '');
+        const doc = await prisma.externalFiscalDocument.findUnique({ where: { accessKey }, select: { legacyRef: true } });
+        if (!doc?.legacyRef) throw new AppError('PDF não encontrado no arquivo externo.', 404);
+        const file = await prisma.legacyFile.findFirst({
+            where: { kind: 'pdf', ref: doc.legacyRef },
+            orderBy: [{ entity: 'asc' }, { legacyKey: 'asc' }],
+            select: { storageKey: true },
+        });
+        if (!file) throw new AppError('PDF não encontrado no arquivo externo.', 404);
+        const expiresInSeconds = 300;
+        const downloadUrl = await getObjectDownloadUrl(file.storageKey, expiresInSeconds);
+        res.json({ success: true, data: { downloadUrl, expiresInSeconds } });
     } catch (error) {
         next(error);
     }

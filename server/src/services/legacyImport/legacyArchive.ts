@@ -79,13 +79,15 @@ export function detectKeyColumn(rows: LegacyRow[], requested?: string | null): s
 export async function archiveLegacyRows(
     entityRaw: string,
     rawRows: LegacyRow[],
-    options: { keyColumn?: string | null; sourceFile?: string | null; metaKey?: string | null } = {},
+    options: { keyColumn?: string | null; sourceFile?: string | null; metaKey?: string | null; legacyKey?: string } = {},
 ): Promise<ArchiveResult> {
     const entity = normalizeEntity(entityRaw);
+    const fixedKey = options.legacyKey;
+    if (fixedKey !== undefined && (!fixedKey || rawRows.length !== 1)) throw new Error('Arquivar o objeto inteiro exige uma linha e a chave do arquivo.');
     // Linha de totais/metadados que o legado mistura aos registros (ex.: { totregs }): não é histórico.
     const meta = options.metaKey ? normalizeHeader(options.metaKey) : null;
-    const rows = rawRows.map(normalizeKeys).filter((r) => !(meta && meta in r));
-    const keyColumn = detectKeyColumn(rows, options.keyColumn);
+    const rows = fixedKey === undefined ? rawRows.map(normalizeKeys).filter((r) => !(meta && meta in r)) : rawRows;
+    const keyColumn = fixedKey === undefined ? detectKeyColumn(rows, options.keyColumn) : null;
     const result: ArchiveResult = { entity, keyColumn, created: 0, updated: 0, unchanged: 0, total: rows.length };
 
     // Linhas idênticas repetidas no mesmo arquivo (comum em export paginado) contam uma vez.
@@ -94,9 +96,9 @@ export async function archiveLegacyRows(
     for (const data of rows) {
         const canonical = stableStringify(data);
         const rowHash = createHash('sha256').update(canonical).digest('hex');
-        const legacyKey = keyColumn
+        const legacyKey = fixedKey ?? (keyColumn
             ? keyColumn.split('+').map((k) => String(data[k] ?? '').trim()).join('|').slice(0, 200)
-            : `h:${rowHash.slice(0, 40)}`;
+            : `h:${rowHash.slice(0, 40)}`);
         const prev = prepared.get(legacyKey);
         if (prev && prev.rowHash !== rowHash) collisions.push(legacyKey);
         prepared.set(legacyKey, { legacyKey, data, rowHash, searchText: flattenText(data).join(' ').slice(0, 20000) });
@@ -144,8 +146,13 @@ export async function archiveLegacyRows(
  * Lê o conteúdo exportado: CSV (; ou ,) ou JSON (array, ou objeto com a coleção em `collection`,
  * caminho com pontos — ex.: "dados.itens"). JSON Lines também.
  */
-export function parseLegacyExport(content: string, options: { format?: 'csv' | 'json'; collection?: string | null } = {}): LegacyRow[] {
+export function parseLegacyExport(content: string, options: { format?: 'csv' | 'json'; collection?: string | null; whole?: boolean } = {}): LegacyRow[] {
     const text = content.replace(/^﻿/, '').trim();
+    if (options.whole) {
+        const parsed = parseLegacyJson(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('O detalhe deve ser um objeto JSON.');
+        return [parsed as LegacyRow];
+    }
     const looksJson = text.startsWith('[') || text.startsWith('{');
     if (options.format === 'csv' || (!options.format && !looksJson)) return parseCsv(text);
     let parsed: unknown;
