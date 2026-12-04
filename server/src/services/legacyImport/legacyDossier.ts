@@ -71,6 +71,7 @@ function sectionFilters(kind: DossierKind, key: string): Array<Prisma.LegacyReco
         const byPedido = byJsonId('pedido', key);
         return [
             { entity: 'pedido_pessoas', ...byKey },
+            { entity: 'pedido_coleta', OR: [byKey, ...byPedido] },
             { entity: 'pedido_evolucao', OR: [byKey, ...byPedido] },
             { entity: 'pedido_imagens', OR: [byKey, ...byPedido] },
             { entity: 'ctes', OR: byPedido },

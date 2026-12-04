@@ -62,6 +62,7 @@ describe('dossiê do legado', { skip: !process.env.DATABASE_URL && 'DATABASE_URL
                 record('pedidos_canceladas', pedido, { codigo: pedido, status: 'cancelado' }),
                 record('pedido_pessoas', pedido, { remetente: 'Remetente de teste' }),
                 record('pedido_evolucao', evolucaoLinha, { pedido: Number(pedido), descricao: 'Em trânsito' }),
+                record('pedido_coleta', `${evolucaoLinha}-col`, { pedido, dtcoleta: '01/10/2026' }),
                 record('pedido_evolucao', pedido, { historico: [{ descricao: 'Recebido' }] }),
                 record('pedido_imagens', imagemLinha, { pedido }),
                 record('ctes', cteComXml, { codigo_auto: Number(cteComXml), pedido }),
@@ -89,6 +90,7 @@ describe('dossiê do legado', { skip: !process.env.DATABASE_URL && 'DATABASE_URL
         assert.equal(typeof dossier.base?.updatedAt, 'string');
         assert.deepEqual(Object.fromEntries(dossier.sections.map(({ entity, records }) => [entity, records.map((r) => r.legacyKey).sort()])), {
             pedido_pessoas: [pedido],
+            pedido_coleta: [`${evolucaoLinha}-col`],
             pedido_evolucao: [pedido, evolucaoLinha].sort(),
             pedido_imagens: [imagemLinha],
             ctes: [cteComXml, cteSemXml].sort(),
