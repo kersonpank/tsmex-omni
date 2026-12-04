@@ -79,7 +79,7 @@ export function detectKeyColumn(rows: LegacyRow[], requested?: string | null): s
 export async function archiveLegacyRows(
     entityRaw: string,
     rawRows: LegacyRow[],
-    options: { keyColumn?: string | null; sourceFile?: string | null; metaKey?: string | null; legacyKey?: string } = {},
+    options: { keyColumn?: string | null; sourceFile?: string | null; metaKey?: string | null; legacyKey?: string; keyPrefix?: string } = {},
 ): Promise<ArchiveResult> {
     const entity = normalizeEntity(entityRaw);
     const fixedKey = options.legacyKey;
@@ -96,9 +96,12 @@ export async function archiveLegacyRows(
     for (const data of rows) {
         const canonical = stableStringify(data);
         const rowHash = createHash('sha256').update(canonical).digest('hex');
-        const legacyKey = fixedKey ?? (keyColumn
-            ? keyColumn.split('+').map((k) => String(data[k] ?? '').trim()).join('|').slice(0, 200)
-            : `h:${rowHash.slice(0, 40)}`);
+        const rowKey = keyColumn
+            ? keyColumn.split('+').map((k) => String(data[k] ?? '').trim()).join('|')
+            : `h:${rowHash.slice(0, 40)}`;
+        // Detalhe em linhas baixado por id (ex.: rastreamento do pedido 7): a chave da linha só é única dentro
+        // do arquivo; o id de origem na frente evita que o pedido 8 sobrescreva o 7.
+        const legacyKey = fixedKey ?? (options.keyPrefix ? `${options.keyPrefix}|${rowKey}` : rowKey).slice(0, 200);
         const prev = prepared.get(legacyKey);
         if (prev && prev.rowHash !== rowHash) collisions.push(legacyKey);
         prepared.set(legacyKey, { legacyKey, data, rowHash, searchText: flattenText(data).join(' ').slice(0, 20000) });

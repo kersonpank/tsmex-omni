@@ -62,6 +62,7 @@ describe('dossiê do legado', { skip: !process.env.DATABASE_URL && 'DATABASE_URL
                 record('pedidos_canceladas', pedido, { codigo: pedido, status: 'cancelado' }),
                 record('pedido_pessoas', pedido, { remetente: 'Remetente de teste' }),
                 record('pedido_evolucao', evolucaoLinha, { pedido: Number(pedido), descricao: 'Em trânsito' }),
+                record('pedido_coleta', `${evolucaoLinha}-col`, { pedido, dtcoleta: '01/10/2026' }),
                 record('pedido_evolucao', pedido, { historico: [{ descricao: 'Recebido' }] }),
                 record('pedido_imagens', imagemLinha, { pedido }),
                 record('ctes', cteComXml, { codigo_auto: Number(cteComXml), pedido }),
@@ -89,6 +90,7 @@ describe('dossiê do legado', { skip: !process.env.DATABASE_URL && 'DATABASE_URL
         assert.equal(typeof dossier.base?.updatedAt, 'string');
         assert.deepEqual(Object.fromEntries(dossier.sections.map(({ entity, records }) => [entity, records.map((r) => r.legacyKey).sort()])), {
             pedido_pessoas: [pedido],
+            pedido_coleta: [`${evolucaoLinha}-col`],
             pedido_evolucao: [pedido, evolucaoLinha].sort(),
             pedido_imagens: [imagemLinha],
             ctes: [cteComXml, cteSemXml].sort(),
@@ -134,7 +136,8 @@ describe('dossiê do legado', { skip: !process.env.DATABASE_URL && 'DATABASE_URL
         const financas = { titulos: [{ valor: '100,00' }] };
         await prisma.legacyRecord.createMany({
             data: [
-                record('viagens_canceladas', viagem, { numero: viagem }),
+                record('viagens_canceladas', `${viagem}|74`, { numero: viagem, manifesto: '74' }),
+                record('viagens_canceladas', `${viagem}|75`, { numero: viagem, manifesto: '75' }),
                 record('viagem_capa', viagem, capa),
                 record('viagem_itens', viagem, itens),
                 record('viagem_mdfes', viagem, mdfes),
@@ -154,6 +157,7 @@ describe('dossiê do legado', { skip: !process.env.DATABASE_URL && 'DATABASE_URL
         const dossier = await buildLegacyDossier('viagem', viagem);
 
         assert.equal(dossier.base?.entity, 'viagens_canceladas');
+        assert.equal(dossier.base?.legacyKey, `${viagem}|74`);
         const sections = new Map(dossier.sections.map(({ entity, records }) => [entity, records]));
         assert.equal(sections.size, 5);
         assert.deepEqual(sections.get('viagem_capa')?.map((r) => r.data), [capa]);

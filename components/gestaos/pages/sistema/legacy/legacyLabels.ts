@@ -15,6 +15,7 @@ export const ENTITY_LABELS: Record<string, string> = {
     viagem_ciot: 'CIOT',
     viagem_financas: 'Finanças da viagem',
     pedido_pessoas: 'Partes do pedido',
+    pedido_coleta: 'Coleta',
     pedido_evolucao: 'Rastreamento',
     pedido_imagens: 'Comprovantes',
     cotacoes: 'Cotação',

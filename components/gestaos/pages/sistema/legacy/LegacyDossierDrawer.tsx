@@ -16,7 +16,7 @@ const MODEL_LABEL: Record<string, string> = { CTE: 'CT-e', MDFE: 'MDF-e' };
 
 /** Ordem lógica das seções em cada tipo de dossiê; o que não está na lista vai ao fim. */
 const SECTION_ORDER: Record<LegacyDossierKind, string[]> = {
-    pedido: ['pedido_pessoas', 'pedido_evolucao', 'notas', 'notas_canceladas', 'ctes', 'pedido_imagens'],
+    pedido: ['pedido_pessoas', 'pedido_coleta', 'pedido_evolucao', 'notas', 'notas_canceladas', 'ctes', 'pedido_imagens'],
     viagem: ['viagem_capa', 'viagem_itens', 'viagem_mdfes', 'viagem_ciot', 'viagem_financas'],
     cte: ['ctes'],
 };

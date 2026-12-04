@@ -65,6 +65,16 @@ describe('arquivo do legado', () => {
         await prisma.legacyRecord.deleteMany({ where: { entity: 'titulos_teste', legacyKey: { startsWith: '7|' } } });
     });
 
+    it('detalhe em linhas de ids diferentes não se sobrescreve (prefixo do id de origem na chave)', async () => {
+        const evolucao = (pedido: string) => [{ pedido, id: '1', descricao: `coleta ${pedido}` }, { pedido, id: '2', descricao: `entrega ${pedido}` }];
+        const a = await archiveLegacyRows('titulos_teste', evolucao('100'), { keyPrefix: '100' });
+        const b = await archiveLegacyRows('titulos_teste', evolucao('200'), { keyPrefix: '200' });
+        assert.deepEqual([a.created, b.created, b.updated], [2, 2, 0]);
+        const keys = (await prisma.legacyRecord.findMany({ where: { entity: 'titulos_teste', legacyKey: { in: ['100|1', '100|2', '200|1', '200|2'] } }, select: { legacyKey: true } })).map((r) => r.legacyKey).sort();
+        assert.deepEqual(keys, ['100|1', '100|2', '200|1', '200|2']);
+        await prisma.legacyRecord.deleteMany({ where: { entity: 'titulos_teste', legacyKey: { in: keys } } });
+    });
+
     it('busca por nome sem acento, por CNPJ com ou sem máscara, e resumo por tipo', async () => {
         assert.equal((await searchLegacyArchive({ q: 'sao joao' })).total, 1);
         assert.equal((await searchLegacyArchive({ q: '11222333000181' })).total, 1);
