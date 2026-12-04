@@ -171,7 +171,7 @@ async function loadFiscalAndFiles(refs: string[], pedidoRef: string | null, minu
 export async function buildLegacyDossier(kind: DossierKind, key: string): Promise<LegacyDossier> {
     const entities = baseEntities[kind];
     const [bases, loadedSections] = await Promise.all([
-        prisma.legacyRecord.findMany({ where: { entity: { in: entities }, legacyKey: key }, select: recordSelect }),
+        prisma.legacyRecord.findMany({ where: { entity: { in: entities }, OR: [{ legacyKey: key }, { legacyKey: { startsWith: `${key}|` } }] }, select: recordSelect, orderBy: { legacyKey: 'asc' } }),
         Promise.all(sectionFilters(kind, key).map(async (where) => ({
             entity: where.entity,
             records: (await prisma.legacyRecord.findMany({

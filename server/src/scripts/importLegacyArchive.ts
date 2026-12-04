@@ -40,27 +40,38 @@ async function main() {
     const whole = process.argv.includes('--whole');
     const idField = arg('--id-from-filename');
     const totals = { created: 0, updated: 0, unchanged: 0, total: 0 };
+    // O legado responde "Nao foi possivel…" ou corpo vazio quando o item não tem detalhe: isso não é
+    // histórico, mas também não pode derrubar a carga dos outros milhares de arquivos. Conta e mostra.
+    const ignored: string[] = [];
     for (const file of await filesOf(target)) {
         let text = await readFile(file, 'utf8');
         if (text.includes('�')) text = (await readFile(file)).toString('latin1');
-        const rows = parseLegacyExport(text, { format, collection: arg('--collection') ?? null, whole });
         const fileName = path.basename(file);
+        let rows;
+        try {
+            rows = text.trim() === '' || (whole && /^\[\s*\]$/.test(text.trim())) ? [] : parseLegacyExport(text, { format, collection: arg('--collection') ?? null, whole });
+        } catch (error) {
+            ignored.push(`${fileName} (${error instanceof Error ? error.message.slice(0, 80) : 'ilegível'})`);
+            continue;
+        }
         const id = whole || idField ? legacyIdFromFileName(fileName) : undefined;
         if (whole && !id) throw new Error(`ID do detalhe ausente no nome do arquivo: ${fileName}`);
         // Detalhe baixado por id (ex.: MDF-e da viagem 14622 → id-14622.json): grava o id de origem em
         // cada linha, senão a linha perde a ligação com a viagem/pedido a que pertence.
-        if (rows.length === 0) { console.log(`  ${path.basename(file)}: vazio`); continue; }
+        if (rows.length === 0) { console.log(`  ${fileName}: vazio`); continue; }
         const data = !whole && idField && id ? rows.map((row) => ({ [idField]: id, ...row })) : rows;
         const r = await archiveLegacyRows(entity, data, {
             keyColumn: arg('--key') ?? null,
             sourceFile: fileName,
             metaKey: arg('--meta-key') ?? null,
             legacyKey: whole ? id : undefined,
+            keyPrefix: !whole && idField && id ? id : undefined,
         });
         console.log(`  ${fileName}: ${r.total} linhas → ${r.created} novas, ${r.updated} alteradas, ${r.unchanged} iguais (chave: ${whole ? id : r.keyColumn ?? 'hash da linha'})`);
         for (const k of Object.keys(totals) as Array<keyof typeof totals>) totals[k] += r[k];
     }
     console.log(`total ${entity}: ${totals.total} linhas → ${totals.created} novas, ${totals.updated} alteradas, ${totals.unchanged} iguais`);
+    if (ignored.length) console.log(`ignorados ${entity}: ${ignored.length} arquivo(s) sem dado legível (ex.: ${ignored.slice(0, 3).join('; ')})`);
     console.log('arquivo do legado agora:');
     for (const s of await legacyArchiveSummary()) console.log(`  ${s.entity}: ${s.count}`);
 }
