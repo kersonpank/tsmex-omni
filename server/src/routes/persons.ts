@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { newPasswordSchema } from '../lib/passwordPolicy.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { NotificationChannel, NotificationEvent, Prisma } from '@prisma/client';
+import { CustomerCreditStatus, NotificationChannel, NotificationEvent, Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
 import { isValidCpf, isValidCnpj } from '../services/documentValidation.js';
 import { AppError } from '../middleware/errorHandler.js';
@@ -13,6 +13,7 @@ import { ensureBillingAccountForPayer, provisionClientAccount } from '../service
 import { validateSelectedCity, validateSelectedAddress } from '../services/selectedCity.js';
 import { ensurePublicCnpjPerson } from '../services/intake/publicCnpjParty.js';
 import { lookupCnpjSuggestion } from '../services/documentLookup.js';
+import { CREDIT_STATUS_INFO } from '../services/billing/customerCredit.js';
 
 const router = Router();
 const registryPersonFields = { email: true, phone: true, mobilePhone: true, website: true, foreign: true, legacyRef: true } as const;
@@ -535,6 +536,34 @@ router.post('/:id/notification-subscriptions', authenticate, authorize('ADMIN'),
         res.status(201).json({ success: true, data: subscription });
     } catch (error) {
         if (error instanceof z.ZodError) return next(new AppError(error.errors[0]?.message ?? 'Payload inválido', 400));
+        next(error);
+    }
+});
+
+const creditStatusSchema = z.object({
+    status: z.nativeEnum(CustomerCreditStatus),
+    reason: z.string().trim().max(500).optional(),
+});
+
+// PATCH /api/persons/:id/credit-status — situação de crédito do cliente (trava CT-e/minuta/DC-e como no Lonngren). Só ADMIN.
+router.patch('/:id/credit-status', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const id = getParamId(req.params);
+        const body = creditStatusSchema.parse(req.body);
+        if (!CREDIT_STATUS_INFO[body.status].allowsEmission && !body.reason) {
+            throw new AppError('Informe o motivo do bloqueio.', 400);
+        }
+        const person = await prisma.person.findUnique({ where: { id }, select: { id: true } });
+        if (!person) throw new AppError('Pessoa não encontrada', 404);
+        const data = {
+            creditStatus: body.status,
+            creditStatusSince: new Date(),
+            creditStatusReason: body.reason || null,
+            creditStatusChangedByUserId: req.user!.id,
+        };
+        const terms = await prisma.customerTerms.upsert({ where: { personId: id }, create: { personId: id, ...data }, update: data });
+        res.json({ success: true, data: terms });
+    } catch (error) {
         next(error);
     }
 });

@@ -24,6 +24,7 @@ import { resolveCteCfopCstForEmission } from '../services/fiscal/cteEmitterDefau
 import { buildCteEmissionInputFromRecords, createCteInputSnapshot } from '../services/fiscal/cteEmissionInputBuilder.js';
 import { getAcbrProviderDecision } from '../services/acbr/acbrConfig.js';
 import { enqueueCteEmissionJob } from '../services/queues/cteEmissionQueue.js';
+import { assertPayerCreditAllowsEmission } from '../services/billing/customerCredit.js';
 import { getObjectDownloadUrl } from '../lib/objectStorage.js';
 import { averbarCalculo } from '../services/averbacao/cargoAverbacaoService.js';
 import { averbacaoRequiredFor, summarizeAverbacao } from '../services/averbacao/averbacaoView.js';
@@ -957,6 +958,7 @@ router.post('/:calcId/emit-minuta', authenticate, authorize('ADMIN', 'HUB'), asy
         if (req.user!.roles.includes('HUB') && (!req.user!.hubId || order.currentHubId !== req.user!.hubId)) {
             throw new AppError('Not authorized to emit document for this order', 403);
         }
+        await assertPayerCreditAllowsEmission(order);
 
         const calc = await prisma.orderFreightCalculation.findFirst({
             where: { id: calcId, orderId },
@@ -1106,6 +1108,7 @@ const emitCteHandler = (correctRejected: boolean) => async (req: AuthRequest, re
         if (req.user!.roles.includes('HUB') && (!req.user!.hubId || order.currentHubId !== req.user!.hubId)) {
             throw new AppError('Not authorized to emit document for this order', 403);
         }
+        await assertPayerCreditAllowsEmission(order);
 
         const calc = await prisma.orderFreightCalculation.findFirst({
             where: { id: calcId, orderId },
@@ -1459,6 +1462,7 @@ router.post('/:calcId/emit-dce', authenticate, authorize('ADMIN', 'HUB'), async 
         if (req.user!.roles.includes('HUB') && (!req.user!.hubId || order.currentHubId !== req.user!.hubId)) {
             throw new AppError('Not authorized to emit document for this order', 403);
         }
+        await assertPayerCreditAllowsEmission(order);
 
         const calc = await prisma.orderFreightCalculation.findFirst({
             where: { id: calcId, orderId },

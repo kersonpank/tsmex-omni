@@ -332,6 +332,7 @@ enum CustomerCreditStatus {
   DEBTOR
   INACTIVE
   PROTECTED
+  REFUSED
 }
 
 enum CustomerActivity {
@@ -358,6 +359,8 @@ model CustomerTerms {
   creditLimit             Decimal?             @db.Decimal(14, 2)
   creditStatus            CustomerCreditStatus @default(OK)
   creditStatusSince       DateTime?
+  creditStatusReason      String?              @db.Text
+  creditStatusChangedByUserId String?
   activity                CustomerActivity?
   taxRegime               String?
   icmsTaxpayer            Boolean?

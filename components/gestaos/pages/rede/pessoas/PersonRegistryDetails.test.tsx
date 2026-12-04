@@ -1,7 +1,8 @@
 import React from 'react';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, waitFor } from '@testing-library/react';
 import type { Person, PersonContact } from '../../../../../types/index';
 import { ContactDetails } from './PersonContacts';
 import { PersonRegistryDetails } from './PersonRegistryDetails';
@@ -33,7 +34,7 @@ describe('Cadastro completo da pessoa na Rede', () => {
             paymentAccounts: [{ id: 'conta', bankCode: '001', accountType: 'ContaPoupanca', pixKey: 'pix@example.com' }],
         };
         render(<MemoryRouter><PersonRegistryDetails person={person} /></MemoryRouter>);
-        for (const heading of ['CNAE', 'Endereço de coleta', 'Condições comerciais', 'Vendedor', 'Pessoas vinculadas', 'Contas bancárias']) {
+        for (const heading of ['CNAE', 'Endereço de coleta', 'Situação de crédito', 'Condições comerciais', 'Vendedor', 'Pessoas vinculadas', 'Contas bancárias']) {
             expect(screen.getByRole('heading', { name: heading })).toBeInTheDocument();
         }
         expect(screen.getByText('08h às 12h')).toBeInTheDocument();
@@ -42,5 +43,22 @@ describe('Cadastro completo da pessoa na Rede', () => {
         expect(screen.getByRole('link', { name: 'Filial teste' })).toHaveAttribute('href', '/gestaos/rede?aba=pessoas&pessoa=filial');
         expect(screen.getByText('Poupança')).toBeInTheDocument();
         expect(screen.getByText('pix@example.com')).toBeInTheDocument();
+    });
+
+    it('situação de crédito: bloquear exige motivo e salva como no Lonngren', async () => {
+        const { personsApi } = await import('../../../../../lib/api');
+        const spy = vi.spyOn(personsApi, 'setCreditStatus').mockResolvedValue({ success: true, data: { creditStatus: 'REFUSED', autoInvoice: false, groupDocsPerInvoice: false } } as never);
+        const person: Person = { id: 'p1', documentType: 'CNPJ', document: '12345678000100', legalName: 'Cliente', createdAt: '', updatedAt: '' };
+        render(<MemoryRouter><PersonRegistryDetails person={person} /></MemoryRouter>);
+        expect(screen.getByText('Cliente liberado para transportar.')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: 'Alterar situação' }));
+        fireEvent.change(screen.getByLabelText('Nova situação'), { target: { value: 'REFUSED' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Salvar situação' }));
+        expect(await screen.findByText('Informe o motivo do bloqueio.')).toBeInTheDocument();
+        expect(spy).not.toHaveBeenCalled();
+        fireEvent.change(screen.getByLabelText('Motivo'), { target: { value: 'CNPJ negativado' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Salvar situação' }));
+        await waitFor(() => expect(spy).toHaveBeenCalledWith('p1', { status: 'REFUSED', reason: 'CNPJ negativado' }));
+        spy.mockRestore();
     });
 });

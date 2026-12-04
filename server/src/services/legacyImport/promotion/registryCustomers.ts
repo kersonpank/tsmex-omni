@@ -104,6 +104,7 @@ export const promoteCustomerDetails: PromotionHandler = async (ctx) => {
                 creditLimit: decimal(data.limite_cred, 999_999_999_999.99),
                 creditStatus: status,
                 creditStatusSince: registryDate(data.data_situacao),
+                creditStatusReason: status && status !== 'OK' && status !== 'PROTECTED' ? 'Situação trazida do sistema anterior (Lonngren)' : undefined,
                 activity,
                 taxRegime: field(data, 'regime_trib'),
                 icmsTaxpayer: yesNo(data.icms),

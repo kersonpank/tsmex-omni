@@ -1,14 +1,24 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { CustomerTerms, Person } from '../../../../../types/index';
+import { personsApi } from '../../../../../lib/api';
+import type { CustomerCreditStatus, CustomerTerms, Person } from '../../../../../types/index';
 import { money, pct } from '../../../lib/format';
 import { formatPhone } from '../../../lib/redeCadastro';
+import { invalidate } from '../../../lib/resource';
 import { formatCep, formatCnpjCpf } from '../../../ui/form';
-import { Kv, Pill } from '../../../ui/kit';
+import { Button, Field, Kv, Pill, SelectInput, TextInput } from '../../../ui/kit';
+import { useAction } from '../../../ui/overlay';
 
-const creditLabels: Record<CustomerTerms['creditStatus'], string> = {
-    OK: 'OK', BLOCKED: 'Bloqueado', DEBTOR: 'Devedor', INACTIVE: 'Inativo', PROTECTED: 'Protegido',
-};
+/** As seis situações do Lonngren. As que não liberam travam CT-e, minuta e DC-e do cliente como tomador. */
+export const CREDIT_STATUSES: Array<{ value: CustomerCreditStatus; label: string; description: string; allows: boolean }> = [
+    { value: 'OK', label: 'OK', description: 'Cliente liberado para transportar.', allows: true },
+    { value: 'PROTECTED', label: 'Protegido', description: 'Liberado para transportar mesmo que esteja devendo.', allows: true },
+    { value: 'BLOCKED', label: 'Bloqueado', description: 'Emissão bloqueada por outros motivos.', allows: false },
+    { value: 'DEBTOR', label: 'Devedor', description: 'Emissão bloqueada por falta de pagamento de títulos em aberto.', allows: false },
+    { value: 'INACTIVE', label: 'Inativo', description: 'Emissão bloqueada por muito tempo sem transportar; precisa de nova negociação.', allows: false },
+    { value: 'REFUSED', label: 'Recusado', description: 'Emissão bloqueada por falta de crédito na praça (ex.: CNPJ negativado).', allows: false },
+];
+const creditInfo = (status: CustomerCreditStatus) => CREDIT_STATUSES.find((s) => s.value === status) ?? CREDIT_STATUSES[0];
 const activities: Record<NonNullable<CustomerTerms['activity']>, string> = {
     COMMERCE: 'Comércio', INDUSTRY: 'Indústria', NON_TAXPAYER: 'Pessoa física / não contribuinte',
     RURAL_PRODUCER: 'Produtor rural', CARRIER: 'Transportadora', ENERGY_DISTRIBUTOR: 'Distribuidor de energia elétrica',
@@ -33,6 +43,54 @@ const RegistrySection: React.FC<{ title: string; children: React.ReactNode }> = 
 
 function RegistryValues({ values }: { values: Array<[string, string | null | undefined]> }) {
     return <>{values.map(([label, value]) => value ? <Kv key={label} label={label} value={value} /> : null)}</>;
+}
+
+function CreditStatusSection({ person }: { person: Person }) {
+    const terms = person.customerTerms;
+    const current = creditInfo(terms?.creditStatus ?? 'OK');
+    const [editing, setEditing] = useState(false);
+    const [status, setStatus] = useState<CustomerCreditStatus>(current.value);
+    const [reason, setReason] = useState('');
+    const [error, setError] = useState<string | null>(null);
+    const { busy, run } = useAction();
+    const chosen = creditInfo(status);
+    const open = () => { setStatus(current.value); setReason(''); setError(null); setEditing(true); };
+    const save = async (event: React.FormEvent) => {
+        event.preventDefault();
+        if (!chosen.allows && !reason.trim()) return setError('Informe o motivo do bloqueio.');
+        const ok = await run('credit:save', () => personsApi.setCreditStatus(person.id, { status, reason: reason.trim() || undefined }),
+            { success: 'Situação de crédito atualizada.', error: 'A situação não foi salva.' });
+        if (ok) {
+            invalidate(`persons:one:${person.id}`);
+            setEditing(false);
+        }
+    };
+    return (
+        <RegistrySection title="Situação de crédito">
+            <div className="flex flex-wrap items-center gap-2">
+                <Pill tone={current.allows ? 'royal' : 'red'}>{current.label}</Pill>
+                <span className="gx-muted text-[13px]">{current.description}</span>
+                {!editing ? <Button size="sm" className="ml-auto" onClick={open}>Alterar situação</Button> : null}
+            </div>
+            <RegistryValues values={[['Desde', day(terms?.creditStatusSince)], ['Motivo', terms?.creditStatusReason]]} />
+            {editing ? (
+                <form onSubmit={save} noValidate className="flex flex-col gap-3">
+                    <Field label="Nova situação" hint={chosen.description}>
+                        <SelectInput aria-label="Nova situação" value={status} onChange={(e) => { setStatus(e.target.value as CustomerCreditStatus); setError(null); }}>
+                            {CREDIT_STATUSES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+                        </SelectInput>
+                    </Field>
+                    <Field label={chosen.allows ? 'Motivo (opcional)' : 'Motivo do bloqueio'} error={error}>
+                        <TextInput aria-label="Motivo" value={reason} maxLength={500} onChange={(e) => { setReason(e.target.value); setError(null); }} />
+                    </Field>
+                    <div className="flex gap-2">
+                        <Button type="submit" variant="primary" size="sm" loading={busy === 'credit:save'}>Salvar situação</Button>
+                        <Button size="sm" onClick={() => setEditing(false)} disabled={busy != null}>Cancelar</Button>
+                    </div>
+                </form>
+            ) : null}
+        </RegistrySection>
+    );
 }
 
 export function PersonRegistryDetails({ person }: { person: Person }) {
@@ -63,11 +121,10 @@ export function PersonRegistryDetails({ person }: { person: Person }) {
                     ]} />
                 </RegistrySection>
             ))}
+            <CreditStatusSection person={person} />
             {terms ? (
                 <RegistrySection title="Condições comerciais">
-                    <Kv label="Situação de crédito" value={creditLabels[terms.creditStatus]} />
                     <RegistryValues values={[
-                        ['Situação desde', day(terms.creditStatusSince)],
                         ['Pagamento', terms.paymentTermLabel || terms.paymentTermCode],
                         ['Limite de crédito', terms.creditLimit == null ? null : money(terms.creditLimit)],
                         ['Atividade', terms.activity ? activities[terms.activity] : null], ['Regime tributário', terms.taxRegime],
