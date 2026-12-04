@@ -1,17 +1,20 @@
 import React from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import type { Person } from '../../../../../types/index';
-import { personRoleLabels } from '../../../lib/redeCadastro';
+import { formatPhone, personRoleLabels } from '../../../lib/redeCadastro';
 import { formatCnpjCpf, formatCep } from '../../../ui/form';
 import { Button, Kv, Pill } from '../../../ui/kit';
 import { LegacyHistorySection } from '../../sistema/legacy/LegacyHistorySection';
 import { PersonContacts } from './PersonContacts';
+import { PersonRegistryDetails } from './PersonRegistryDetails';
 
 export type PersonRole = 'cliente' | 'motorista' | 'operador' | 'emissor';
 
 /** Ficha da pessoa: dados, papéis (com a ação de virar cada papel) e contatos. */
 export const PersonDetail: React.FC<{ person: Person; onEdit: () => void; onRole: (role: PersonRole) => void }> = ({ person, onEdit, onRole }) => {
     const roles = personRoleLabels(person);
+    if (person.customerTerms && !person.clients?.length) roles.push('Cliente');
+    if (person.seller) roles.push('Vendedor');
     const place = [person.city, person.state].filter(Boolean).join('/');
     const street = [person.address, person.number, person.complement].filter(Boolean).join(', ');
     const operators = (person.users ?? []).filter((u) => u.roles?.includes('HUB'));
@@ -26,6 +29,11 @@ export const PersonDetail: React.FC<{ person: Person; onEdit: () => void; onRole
             <div className="gx-inset flex flex-col gap-2 p-4">
                 <Kv label="Documento" mono value={formatCnpjCpf(person.document)} />
                 {person.tradeName ? <Kv label="Fantasia" value={person.tradeName} /> : null}
+                {person.foreign ? <Kv label="Cadastro" value="Internacional" /> : null}
+                {person.email ? <Kv label="E-mail" value={person.email} /> : null}
+                {person.phone ? <Kv label="Telefone" value={formatPhone(person.phone) || person.phone} /> : null}
+                {person.mobilePhone ? <Kv label="Celular" value={formatPhone(person.mobilePhone) || person.mobilePhone} /> : null}
+                {person.website ? <Kv label="Site" value={person.website} /> : null}
                 {street ? <Kv label="Endereço" value={street} /> : null}
                 {person.neighborhood ? <Kv label="Bairro" value={person.neighborhood} /> : null}
                 {place ? <Kv label="Cidade" value={place} /> : null}
@@ -57,6 +65,7 @@ export const PersonDetail: React.FC<{ person: Person; onEdit: () => void; onRole
             </section>
 
             <PersonContacts personId={person.id} />
+            <PersonRegistryDetails person={person} />
 
             <LegacyHistorySection document={person.document} />
         </div>

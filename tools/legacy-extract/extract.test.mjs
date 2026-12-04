@@ -31,6 +31,52 @@ async function manifestOf(dir) {
   return (await readFile(path.join(dir, 'manifest.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
 }
 
+test('cadastro completo: XHR, CPF do motorista, recorte de cliente e credenciais removidas antes de gravar', async (t) => {
+  const outDir = await outputDir(t);
+  const config = JSON.parse(await readFile(new URL('./legado.config.example.json', import.meta.url), 'utf8'));
+  const records = {
+    pessoas: [{ pessoaid: '19', documento: '001.234.567-89', tipodoc: '2' }],
+    clientes: [
+      { codigo: '20', ultmov: '2022-12-31' }, { codigo: '21', ultmov: '01/01/2023' },
+      { codigo: 'grupo-22', pessoaid: '22', ultmov: '2026-03-15' }, { codigo: '23', ultmov: '0000-00-00' },
+    ],
+    motoristas: [{ pessoaid: '19', documento: '001.234.567-89' }],
+  };
+  for (const [name, rows] of Object.entries(records)) {
+    await mkdir(path.join(outDir, name));
+    await writeFile(path.join(outDir, name, 'all.json'), JSON.stringify(rows));
+  }
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push({ method: req.method, xhr: req.headers['x-requested-with'], url: new URL(req.url, 'http://localhost') });
+    res.setHeader('Content-Type', 'application/json');
+    if (req.url.includes('codigo=22')) return res.end('{"edi_senha_ftp":"NAO-GRAVAR","incompleto":');
+    if (req.url.includes('/pessoasv.php')) return res.end('[]');
+    res.end(JSON.stringify({ edi_ftp_senha: 'NAO-GRAVAR', senhaAntiga: 'NAO-GRAVAR', extra: [{ password: 'NAO-GRAVAR', FTpPass: 'NAO-GRAVAR', token: 'NAO-GRAVAR', nome: 'Nome' }] }));
+  });
+  t.after(() => server.close());
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const sessionFile = path.join(outDir, '.session.json');
+  await writeFile(sessionFile, '{}');
+  await run({ ...config, outDir, sessionFile, delayMs: 0, baseUrl: `http://127.0.0.1:${server.address().port}` }, {
+    only: ['pessoa_detalhe', 'cliente_detalhe', 'cliente_vinculos', 'motorista_detalhe', 'usuarios'], out: quiet,
+  });
+  assert.ok(seen.every((item) => item.method === 'GET' && item.xhr === 'XMLHttpRequest'));
+  const params = (path, key) => seen.filter(({ url }) => url.pathname === path).map(({ url }) => url.searchParams.get(key));
+  assert.deepEqual(params('/mobile/clientes/json/acha.php', 'codigo'), ['21', '22']);
+  assert.deepEqual(params('/mobile/clientes/json/pessoasv.php', 'cliente'), ['21', '22']);
+  assert.deepEqual(params('/mobile/motoristas/json/acha.php', 'pessoa'), ['123456789']); // o Lonngren só acha o motorista pelo CPF sem zeros à esquerda
+  assert.deepEqual(params('/mobile/pessoas/json/acha.php', 'documento'), ['123456789']);
+  assert.deepEqual(params('/mobile/pessoas/json/acha.php', 'pessoaid'), ['19']);
+  const detail = await readFile(path.join(outDir, 'cliente_detalhe', 'id-21.json'), 'utf8');
+  assert.deepEqual(JSON.parse(detail), { edi_ftp_senha: '[removido]', senhaAntiga: '[removido]', extra: [{ password: '[removido]', FTpPass: '[removido]', token: '[removido]', nome: 'Nome' }] });
+  assert.deepEqual(await readdir(path.join(outDir, 'cliente_detalhe')), ['id-21.json']);
+  assert.doesNotMatch(await readFile(path.join(outDir, 'usuarios', 'all.json'), 'utf8'), /NAO-GRAVAR/);
+  const entries = await manifestOf(outDir);
+  assert.ok(entries.some((entry) => entry.job === 'cliente_detalhe' && entry.id === 'id-22' && entry.reason === 'json-ilegivel' && !entry.ok));
+  assert.doesNotMatch(JSON.stringify(entries), /NAO-GRAVAR/);
+});
+
 test('guarda: lista fechada, só GET, palavras de ação no caminho, no nome e no valor de controle', () => {
   const guard = createGuard({ baseUrl: 'https://legado.test', jobs: [{ name: 'pessoas', path: '/api/pessoas/lista' }, { name: 'viagem', path: '/api/viagens/{id}' }] });
   assert.equal(guard.check('https://legado.test/api/pessoas/lista?pagina=2'), 'pessoas');

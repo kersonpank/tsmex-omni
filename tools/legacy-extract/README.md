@@ -15,6 +15,7 @@ financeiro e o que mais as listagens dele devolvem. Usa o login da própria empr
   tem nome de ação (ex.: `canceladas=N`). Cada exceção vale para o job que a declarou, inclusive
   quando dois jobs usam o mesmo caminho.
 - **Só GET**, um pedido por vez, com pausa (`delayMs`), para não pesar no sistema.
+- Os GETs usam o header `X-Requested-With: XMLHttpRequest`.
 - **O único POST é o login**, num endereço fixo da configuração. Usuário e senha vêm de
   `LEGADO_USUARIO`/`LEGADO_SENHA` (ambiente), nunca de arquivo.
 
@@ -41,13 +42,16 @@ node tools/legacy-extract/extract.mjs status --config tools/legacy-extract/legad
 
 - `split.type: "ids"` lê IDs de `split.idField` nos arquivos de `split.fromJob`, que aceita um nome
   ou uma lista de jobs. `split.listPath` aponta para uma coleção dentro do JSON. Com o caminho vazio,
-  uma raiz objeto conta como um item. O extrator elimina IDs repetidos.
+  uma raiz objeto conta como um item. Para `idField` com vários campos, o primeiro preenchido vale.
+  O extrator elimina IDs repetidos.
 - `split.where` aplica todas as expressões regulares aos campos do item. Por exemplo,
   `"where": {"temImagens": "^[1-9]"}` seleciona pedidos com imagens.
 - `split.fields` mapeia nomes de variáveis para campos do item. `split.lookup` busca outro objeto já
   baixado e mapeia seus campos da mesma forma. `on` é o campo do item de origem, e a busca aceita o
   ID no nome do arquivo do job consultado ou o valor do campo `key`. Coloque os jobs de origem e de
   consulta antes dos jobs que usam esses dados na configuração.
+- `split.transforms` normaliza variáveis antes de montar a query. `cpf` conserva ou restaura onze
+  dígitos e `unpaddedDigits` remove pontuação e zeros à esquerda.
 - `job.vars` define variáveis constantes. `{id}`, as constantes e as variáveis do item ou da junção
   podem ser usadas no caminho e nos valores dos parâmetros.
 - Em jobs de arquivos (`format: "file"`), `ext` define a extensão e `expect` confere a assinatura do
@@ -85,6 +89,24 @@ contém o objeto de `acha_pessoas.php` salvo por ID do pedido. Substitua `EMPRES
 O comprovante fica em `pedido_imagem_arquivo/id-<imagemid>.jpg`. A linha dele em `manifest.jsonl`
 guarda as variáveis resolvidas em `fields` e a referência `pedido:<codigo>` em `ref`. Mantenha o
 manifesto junto das pastas em `outDir` para que a carga consiga associar os comprovantes aos pedidos.
+
+### Cadastro completo do Lonngren
+
+Acrescente os jobs do exemplo ao fim da configuração de extração existente. As listagens
+`pessoas`, `clientes`, `motoristas`, `veiculos` e `vendedores` fornecem os IDs dos detalhes.
+Se uma listagem usa uma coleção dentro de um objeto, informe o caminho em `split.listPath` no
+job de detalhe. `cliente_detalhe` e `cliente_vinculos` selecionam `ultmov` a partir de 2023
+nos formatos ISO e brasileiro. Os outros detalhes percorrem a listagem inteira.
+
+`archiveWhole` guarda um registro por ID. Com `archiveList`, uma lista na raiz fica inteira
+em `items`, inclusive a lista vazia. Os catálogos usam a chave fixa `all`. O extrator substitui
+credenciais por `[removido]` antes de salvar os arquivos do cadastro e o arquivador aplica a
+mesma limpeza ao gravar no banco.
+
+Na promoção, use `catalogos,pessoas_detalhe,vendedores_detalhe,clientes_detalhe,motoristas_detalhe,veiculos_detalhe,usuarios`
+para simular ou aplicar os detalhes. `--only vendedores` continua disponível para a listagem
+e também promove o detalhe quando arquivado. O resumo da etapa de clientes mostra
+`edi_configurado`, e as linhas correspondentes são marcadas no CSV.
 
 ## Depois de baixar: carregar no TSM
 

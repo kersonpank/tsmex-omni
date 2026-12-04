@@ -15,6 +15,8 @@ export interface PromotionOutcome {
     key: string;
     result: PromotionResult;
     detail?: string;
+    /** Indicador da origem para o relatório, inclusive quando a linha é recusada. */
+    ediConfigured?: boolean;
 }
 
 /** Linha do arquivo do legado, como a promoção a lê. */

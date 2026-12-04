@@ -16,7 +16,8 @@ const cteKey = '1'.repeat(44);
 const mdfeKey = '2'.repeat(44);
 const nfKey = '3'.repeat(44);
 const cancelledMdfeKey = '4'.repeat(44);
-const steps = ['pessoas', 'clientes', 'motoristas', 'veiculos', 'clientes_tsm', 'pedidos', 'ctes', 'viagens', 'faturas'];
+const steps = ['pessoas', 'clientes', 'motoristas', 'veiculos', 'catalogos', 'clientes_tsm', 'pedidos', 'ctes', 'viagens', 'faturas'];
+const occurrenceCode = 'PRC-ENTREGUE';
 const opts = { only: steps, now: new Date('2026-12-04T12:00:00Z'), hubMap: { GRU: 'PRC-TEST', MIN: 'PRC-TEST' } };
 const order = { remnom: 'TSM PRC Remetente', remuf: 'SP', desnom: 'TSM PRC Destinatário', desuf: 'MA', tomador: 'CIF', dtsolic: '10/01/2026', hrsolic: '08:15:00', peso_real: '51,5', metro3: '0.75' };
 const title = { dtemis: '2026-01-20', dtvencto: '2026-02-20', valor: '150,25', pessoa: payer };
@@ -36,7 +37,8 @@ const source: FixtureRow[] = [
         remnom: order.remnom, remedt: payer, tpdocrem: '1', remcid: 'Guarulhos', remuf: 'SP', remibge: '3518800',
         desnom: order.desnom, desedt: recipient, tpdocdes: '1', descid: 'São Luís', desuf: 'MA', desibge: '2111300',
     }]),
-    ['pedido_evolucao', `${delivered}|1`, { pedido: delivered, descricao: 'Entrega confirmada PRC', entregue: '12/01/2026' }],
+    ['cat_ocorrencias', 'ocorrencias', { items: [{ codigo: occurrenceCode, descricao: 'Entrega', entrega: 'S', entregue: 'S' }] }],
+    ['pedido_evolucao', `${delivered}|1`, { pedido: delivered, descricao: 'Entrega confirmada PRC', entregue: '12/01/2026', ocorrencia_edi: occurrenceCode }],
     ['pedido_coleta', `${delivered}|1`, { pedido: delivered, observacao: 'PRC coleta' }],
     ['notas', 'nf', { pedido: delivered, numero: '991', chave_nfe: nfKey, valor: '999,42', peso: '50.3', dtemissao: '09/01/2026' }],
     ['ctes', 'prc-cte', { codigo_auto: 'prc-cte', pedido: oldCte, empresa: 'GRU', numero: '456', dt_emissao: '2026-01-12', duplicata: 'PRC-1', total: '100.25', frete_valor: '95.00' }],
@@ -99,6 +101,7 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
         await prisma.invoice.deleteMany({ where: { legacyRef: { startsWith: 'legado:fatura:prc-' } } });
         await prisma.manifest.deleteMany({ where: { legacyRef: 'legado:viagem:prc-trip' } });
         await prisma.demand.deleteMany({ where: { externalReference: { in: [...refs, 'tst-prc-collision'] } } });
+        await prisma.occurrenceType.deleteMany({ where: { code: occurrenceCode } });
         await prisma.user.deleteMany({ where: { person: { document: { in: [payer, recipient] } } } });
         await prisma.account.deleteMany({ where: { companies: { some: { cnpj: payer } } } });
         await prisma.driver.deleteMany({ where: { document: driver } });
@@ -141,7 +144,8 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
         assert.deepEqual([deliveredDemand.weight, deliveredDemand.volume, deliveredDemand.nfValue], [51.5, 0.75, 999.42]);
         assert.deepEqual([deliveredOrder.remetentePerson?.document, deliveredOrder.destinatarioPerson?.document], [payer, recipient]);
         assert.deepEqual([deliveredOrder.origemIbgeCode, deliveredOrder.fimIbgeCode], ['3518800', '2111300']);
-        assert.ok(deliveredOrder.history.some((event) => event.description.includes('Entrega confirmada PRC')));
+        const occurrence = await prisma.occurrenceType.findUniqueOrThrow({ where: { code: occurrenceCode } });
+        assert.equal(deliveredOrder.history.find((event) => event.description.includes('Entrega confirmada PRC'))?.occurrenceTypeId, occurrence.id);
         assert.ok(deliveredOrder.history.some((event) => event.description.includes('PRC coleta')));
         assert.deepEqual(deliveredOrder.invoicesRel.map((note) => [note.nfNumber, note.nfKey, note.value, note.weight]), [['991', nfKey, 999.42, 50.3]]);
         assert.ok(deliveredDemand.client?.accountId);

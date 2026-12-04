@@ -1,11 +1,29 @@
 import React, { useState } from 'react';
 import { personsApi } from '../../../../../lib/api';
-import type { PersonContact } from '../../../../../types/index';
+import type { NotificationEvent, PersonContact } from '../../../../../types/index';
 import { formatPhone, isEmail } from '../../../lib/redeCadastro';
 import { invalidate, useResource } from '../../../lib/resource';
 import { FormGrid, FULL_ROW, useForm } from '../../../ui/form';
 import { Button, EmptyState, Field, Loadable, Skeleton, TextInput } from '../../../ui/kit';
 import { useAction } from '../../../ui/overlay';
+
+const eventLabels: Record<NotificationEvent, string> = {
+    QUOTE_SENT: 'cotação', ORDER_RECEIVED: 'pedido recebido', PICKUP_SCHEDULED: 'coleta agendada',
+    CTE_ISSUED: 'CT-e', MINUTA_ISSUED: 'minuta', ORDER_OCCURRENCE: 'ocorrência', ORDER_DELIVERED: 'entrega',
+    INVOICE_ISSUED: 'fatura', INVOICE_DUE: 'vencimento da fatura', INVOICE_OVERDUE: 'fatura em atraso',
+};
+
+export function ContactDetails({ contact }: { contact: PersonContact }) {
+    const receives = [...new Set(contact.subscriptions?.filter((item) => item.active && item.channel === 'EMAIL').map((item) => eventLabels[item.event]))];
+    const role = [contact.role, contact.relation !== contact.role ? contact.relation : null].filter(Boolean).join(' · ');
+    return (
+        <>
+            <p className="font-semibold">{contact.name}{role ? <span className="gx-soft font-normal"> · {role}</span> : null}</p>
+            <p className="gx-muted text-[13px]">{[formatPhone(contact.phone), contact.email].filter(Boolean).join(' · ') || 'Sem telefone ou e-mail'}</p>
+            {receives.length > 0 ? <p className="gx-muted text-[13px]">Recebe por e-mail: {receives.join(', ')}</p> : null}
+        </>
+    );
+}
 
 const AddContact: React.FC<{ personId: string; onDone: () => void }> = ({ personId, onDone }) => {
     const form = useForm({ name: '', phone: '', email: '', relation: '' });
@@ -58,8 +76,7 @@ export const PersonContacts: React.FC<{ personId: string }> = ({ personId }) => 
                     <ul className="flex flex-col">
                         {list.map((c) => (
                             <li key={c.id} className="gx-hair-b py-2.5 last:border-b-0">
-                                <p className="font-semibold">{c.name}{c.relation ? <span className="gx-soft font-normal"> · {c.relation}</span> : null}</p>
-                                <p className="gx-muted text-[13px]">{[formatPhone(c.phone), c.email].filter(Boolean).join(' · ') || 'Sem telefone ou e-mail'}</p>
+                                <ContactDetails contact={c} />
                             </li>
                         ))}
                     </ul>

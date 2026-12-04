@@ -23,11 +23,21 @@ export interface ArchiveResult {
 
 const KEY_CANDIDATES = ['id', 'codigo', 'cod', 'numero', 'num', 'nr', 'chave', 'chave_acesso', 'documento', 'cnpj_cpf', 'cpf_cnpj', 'cnpj', 'cpf', 'placa'];
 const CHUNK = 500;
+const registryEntity = /^(?:pessoa_detalhe|cliente_detalhe|cliente_vinculos|motorista_detalhe|veiculo_detalhe|vendedor_detalhe|usuarios|agentes|cat_.+)$/;
+const credentialKey = /senha|password|pass$|token/i;
+
+export function redactLegacyCredentials(row: LegacyRow): LegacyRow {
+    return JSON.parse(JSON.stringify(row, (key, value) => credentialKey.test(key) ? '[removido]' : value)) as LegacyRow;
+}
 
 export function normalizeEntity(entity: string): string {
     const e = normalizeHeader(entity);
     if (!e) throw new Error('Informe o tipo da listagem (ex.: pessoas, pedidos, viagens, ctes, titulos).');
     return e.slice(0, 60);
+}
+
+export function protectsLegacyCredentials(entity: string): boolean {
+    return registryEntity.test(normalizeEntity(entity));
 }
 
 /** Normaliza as chaves do objeto (cabeçalhos do legado variam de acento/caixa entre telas). */
@@ -86,7 +96,8 @@ export async function archiveLegacyRows(
     if (fixedKey !== undefined && (!fixedKey || rawRows.length !== 1)) throw new Error('Arquivar o objeto inteiro exige uma linha e a chave do arquivo.');
     // Linha de totais/metadados que o legado mistura aos registros (ex.: { totregs }): não é histórico.
     const meta = options.metaKey ? normalizeHeader(options.metaKey) : null;
-    const rows = fixedKey === undefined ? rawRows.map(normalizeKeys).filter((r) => !(meta && meta in r)) : rawRows;
+    const safeRows = protectsLegacyCredentials(entity) ? rawRows.map(redactLegacyCredentials) : rawRows;
+    const rows = fixedKey === undefined ? safeRows.map(normalizeKeys).filter((r) => !(meta && meta in r)) : safeRows;
     const keyColumn = fixedKey === undefined ? detectKeyColumn(rows, options.keyColumn) : null;
     const result: ArchiveResult = { entity, keyColumn, created: 0, updated: 0, unchanged: 0, total: rows.length };
 
@@ -149,10 +160,11 @@ export async function archiveLegacyRows(
  * Lê o conteúdo exportado: CSV (; ou ,) ou JSON (array, ou objeto com a coleção em `collection`,
  * caminho com pontos — ex.: "dados.itens"). JSON Lines também.
  */
-export function parseLegacyExport(content: string, options: { format?: 'csv' | 'json'; collection?: string | null; whole?: boolean } = {}): LegacyRow[] {
+export function parseLegacyExport(content: string, options: { format?: 'csv' | 'json'; collection?: string | null; whole?: boolean; wholeList?: boolean } = {}): LegacyRow[] {
     const text = content.replace(/^﻿/, '').trim();
     if (options.whole) {
         const parsed = parseLegacyJson(text);
+        if (options.wholeList && Array.isArray(parsed)) return [{ items: parsed }];
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('O detalhe deve ser um objeto JSON.');
         return [parsed as LegacyRow];
     }

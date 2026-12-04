@@ -41,6 +41,10 @@ const promote = !args.includes('--no-promote');
 const PROMOTE_STEPS = {
   pessoas: 'pessoas', clientes: 'clientes', motoristas: 'motoristas', veiculos: 'veiculos', rotas: 'rotas',
   tarifas: 'tarifas', tabelas_clientes: 'tabelas_clientes', contatos: 'cotacoes', vendedores: 'vendedores',
+  catalogos: ['cat_situacoes', 'cat_pagamentos', 'cat_atividades', 'cat_ocorrencias', 'cat_relacoes', 'cat_tipos_veiculo'],
+  pessoas_detalhe: 'pessoa_detalhe', vendedores_detalhe: 'vendedor_detalhe',
+  clientes_detalhe: ['cliente_detalhe', 'cliente_vinculos'], motoristas_detalhe: 'motorista_detalhe',
+  veiculos_detalhe: 'veiculo_detalhe', usuarios: 'usuarios', agentes: 'agentes',
   clientes_tsm: 'pedidos', pedidos: 'pedidos', ctes: 'ctes', viagens: 'viagens', faturas: 'financeiro_receitas',
 };
 const scripts = path.resolve(opt('--scripts', 'server/dist/scripts'));
@@ -95,6 +99,8 @@ for (const job of jobs) {
   }
   const extra = [
     ...(job.archiveWhole ? ['--whole'] : []),
+    ...(job.archiveList ? ['--whole-list'] : []),
+    ...(job.archiveFileKey ? ['--whole-key', job.archiveFileKey] : []),
     ...(job.archiveKey ? ['--key', job.archiveKey] : []),
     ...(job.metaKey ? ['--meta-key', job.metaKey] : []),
     ...(job.archiveIdField ? ['--id-from-filename', job.archiveIdField] : []),
@@ -102,7 +108,9 @@ for (const job of jobs) {
   if (runScript('importLegacyArchive', [job.name, dir, ...extra]) !== 0) failed++;
 }
 if (promote && failed === 0) {
-  const steps = Object.entries(PROMOTE_STEPS).filter(([step, source]) => !only || only.includes(step) || only.includes(source)).map(([step]) => step);
+  const steps = Object.entries(PROMOTE_STEPS)
+    .filter(([step, source]) => !only || only.includes(step) || [source].flat().some((entity) => only.includes(entity)))
+    .map(([step]) => step);
   if (steps.length === 0) console.log('- promoção: nenhuma etapa ligada aos jobs escolhidos');
   else {
     console.log(`▶ promoção${dryRun ? ' (simulação)' : ''}: ${steps.join(', ')}`);

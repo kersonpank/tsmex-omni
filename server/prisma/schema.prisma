@@ -138,6 +138,12 @@ model Person {
   document     String             @unique // só números, normalizado; único global
   legalName    String // razão social ou nome completo
   tradeName    String? // fantasia (opcional)
+  email        String?
+  phone        String?
+  mobilePhone  String?
+  website      String?
+  foreign      Boolean @default(false)
+  legacyRef    String? @unique
 
   // Endereço
   cep          String?
@@ -169,6 +175,13 @@ model Person {
   individualProfile PersonIndividualProfile?
   contacts          PersonContact[]
   paymentAccounts   PersonPaymentAccount[]
+  cnaes             PersonCnae[]
+  addresses         PersonAddress[]
+  notificationSubscriptions NotificationSubscription[]
+  sellers           Seller[]
+  customerTerms     CustomerTerms?
+  linkedPersons     CustomerLinkedPerson[] @relation("CustomerLinkedPersonCustomer")
+  linkedToCustomers CustomerLinkedPerson[] @relation("CustomerLinkedPersonLinked")
 
   // Orders (partes)
   ordersAsRemetente     Order[] @relation("OrderRemetente")
@@ -204,10 +217,190 @@ model PersonContact {
   phone     String?
   email     String?
   relation  String?
+  role      String?
+  legacyRef String? @unique
+  subscriptions NotificationSubscription[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([personId])
+}
+
+model PersonCnae {
+  id          String  @id @default(uuid())
+  personId    String
+  person      Person  @relation(fields: [personId], references: [id], onDelete: Cascade)
+  code        String
+  description String
+  isPrimary   Boolean
+
+  @@unique([personId, code])
+}
+
+enum PersonAddressKind {
+  PICKUP
+  DELIVERY
+  BILLING
+  OTHER
+}
+
+model PersonAddress {
+  id           String            @id @default(uuid())
+  personId     String
+  person       Person            @relation(fields: [personId], references: [id], onDelete: Cascade)
+  kind         PersonAddressKind
+  contactName  String?
+  phone        String?
+  hours        String?
+  cep          String?
+  address      String?
+  number       String?
+  complement   String?
+  neighborhood String?
+  city         String?
+  state        String?
+  cityIbgeCode String?
+  notes        String?
+  legacyRef    String?           @unique
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  @@index([personId])
+}
+
+enum NotificationChannel {
+  EMAIL
+  WHATSAPP
+  SMS
+}
+
+enum NotificationEvent {
+  QUOTE_SENT
+  ORDER_RECEIVED
+  PICKUP_SCHEDULED
+  CTE_ISSUED
+  MINUTA_ISSUED
+  ORDER_OCCURRENCE
+  ORDER_DELIVERED
+  INVOICE_ISSUED
+  INVOICE_DUE
+  INVOICE_OVERDUE
+}
+
+model NotificationSubscription {
+  id              String              @id @default(uuid())
+  personContactId String
+  personContact   PersonContact       @relation(fields: [personContactId], references: [id], onDelete: Cascade)
+  scopePersonId   String
+  scopePerson     Person              @relation(fields: [scopePersonId], references: [id], onDelete: Cascade)
+  event           NotificationEvent
+  channel         NotificationChannel
+  active          Boolean             @default(true)
+  source          String
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  @@unique([personContactId, scopePersonId, event, channel])
+  @@index([scopePersonId])
+}
+
+model NotificationSender {
+  id        String   @id @default(uuid())
+  kind      String   @unique
+  name      String
+  email     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Seller {
+  id                       String          @id @default(uuid())
+  personId                 String          @unique
+  person                   Person          @relation(fields: [personId], references: [id], onDelete: Cascade)
+  nickname                 String?
+  defaultCommissionPercent Decimal?        @db.Decimal(5, 2)
+  active                   Boolean
+  legacyCode               String?         @unique
+  customerTerms            CustomerTerms[]
+  createdAt                DateTime        @default(now())
+  updatedAt                DateTime        @updatedAt
+}
+
+enum CustomerCreditStatus {
+  OK
+  BLOCKED
+  DEBTOR
+  INACTIVE
+  PROTECTED
+}
+
+enum CustomerActivity {
+  COMMERCE
+  INDUSTRY
+  NON_TAXPAYER
+  RURAL_PRODUCER
+  CARRIER
+  ENERGY_DISTRIBUTOR
+  TELECOM_PROVIDER
+}
+
+model CustomerTerms {
+  id                      String               @id @default(uuid())
+  personId                String               @unique
+  person                  Person               @relation(fields: [personId], references: [id], onDelete: Cascade)
+  accountId               String?
+  account                 Account?             @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  sellerId                String?
+  seller                  Seller?              @relation(fields: [sellerId], references: [id], onDelete: SetNull)
+  sellerCommissionPercent Decimal?             @db.Decimal(5, 2)
+  paymentTermCode         String?
+  paymentTermLabel        String?
+  creditLimit             Decimal?             @db.Decimal(14, 2)
+  creditStatus            CustomerCreditStatus @default(OK)
+  creditStatusSince       DateTime?
+  activity                CustomerActivity?
+  taxRegime               String?
+  icmsTaxpayer            Boolean?
+  autoInvoice             Boolean              @default(false)
+  groupDocsPerInvoice     Boolean              @default(false)
+  cargoInsuranceRequired  Boolean?
+  freightInfoOnCte        Boolean?
+  pickupEnabled           Boolean?
+  cteNotes                String?              @db.Text
+  firstMovementAt         DateTime?
+  lastMovementAt          DateTime?
+  legacyRef               String?              @unique
+  createdAt               DateTime             @default(now())
+  updatedAt               DateTime             @updatedAt
+
+  @@index([accountId])
+  @@index([sellerId])
+}
+
+model CustomerLinkedPerson {
+  id               String  @id @default(uuid())
+  customerPersonId String
+  customerPerson   Person  @relation("CustomerLinkedPersonCustomer", fields: [customerPersonId], references: [id], onDelete: Cascade)
+  linkedPersonId   String
+  linkedPerson     Person  @relation("CustomerLinkedPersonLinked", fields: [linkedPersonId], references: [id], onDelete: Cascade)
+  receivesBilling  Boolean
+
+  @@unique([customerPersonId, linkedPersonId])
+  @@index([linkedPersonId])
+}
+
+model OccurrenceType {
+  id                    String         @id @default(uuid())
+  code                  String         @unique
+  description           String
+  exemptsDelay          Boolean
+  requiresJustification Boolean
+  appliesToPickup       Boolean
+  appliesToTransit      Boolean
+  appliesToDelivery     Boolean
+  meansDelivered        Boolean
+  active                Boolean
+  orderHistory          OrderHistory[]
 }
 
 model PersonPaymentAccount {
@@ -564,6 +757,10 @@ model VehicleUnit {
   brand     String?
   model     String?
   year      Int?
+  color     String?
+  fuelType  String?
+  registrationCity String?
+  legacyTypeCode String?
 
   // Proprietário: Person quando existe; documento/nome soltos preservam o legado (Link.vehicleOwner*)
   ownerPersonId  String?
@@ -1538,6 +1735,7 @@ model LLMApiKey {
 // ========================================
 
 model Account {
+  customerTerms CustomerTerms[]
   id String @id @default(uuid())
 
   // Identification
@@ -1960,6 +2158,8 @@ model OrderHistory {
 
   // Tipo de evento
   eventType OrderEventType
+  occurrenceTypeId String?
+  occurrenceType   OccurrenceType? @relation(fields: [occurrenceTypeId], references: [id], onDelete: SetNull)
 
   // Descrição
   description String

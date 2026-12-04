@@ -6,6 +6,7 @@ export interface EntitySummary {
     counts: Record<PromotionResult, number>;
     /** Motivos agrupados (recusa e avisos), do mais frequente para o menos. */
     reasons: Array<{ result: PromotionResult; reason: string; count: number }>;
+    ediConfigured?: number;
 }
 
 /** Agrupa pelo texto antes de " | " (o que vem depois são valores de cada linha) e sem números. */
@@ -32,7 +33,11 @@ export function summarize(outcomes: PromotionOutcome[]): EntitySummary[] {
             cur.count++;
             reasons.set(id, cur);
         }
-        return { entity, counts, reasons: [...reasons.values()].sort((a, b) => b.count - a.count) };
+        const edi = list.filter((row) => row.ediConfigured !== undefined);
+        return {
+            entity, counts, reasons: [...reasons.values()].sort((a, b) => b.count - a.count),
+            ...(edi.length ? { ediConfigured: edi.filter((row) => row.ediConfigured).length } : {}),
+        };
     });
 }
 
@@ -41,6 +46,7 @@ export function formatSummary(summary: EntitySummary[], topReasons = 6): string 
     for (const s of summary) {
         const c = s.counts;
         lines.push(`${s.entity}: ${c.created} criados, ${c.updated} atualizados, ${c.unchanged} iguais, ${c.rejected} recusados`);
+        if (s.ediConfigured !== undefined) lines.push(`    edi_configurado: ${s.ediConfigured}`);
         for (const r of s.reasons.slice(0, topReasons)) lines.push(`    ${r.count}x [${r.result}] ${r.reason}`);
     }
     return lines.join('\n');
@@ -51,6 +57,9 @@ const cell = (v: string) => (/[;"\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` :
 /** CSV com `;` (Excel pt-BR). Contém CPF/CNPJ: dado pessoal, fica fora do git. */
 export function toCsv(outcomes: PromotionOutcome[]): string {
     const lines = ['entidade;chave_legado;chave;resultado;detalhe'];
-    for (const o of outcomes) lines.push([o.entity, o.legacyKey, o.key, o.result, o.detail ?? ''].map(cell).join(';'));
+    for (const o of outcomes) {
+        const detail = [o.detail, o.ediConfigured ? 'edi_configurado' : undefined].filter(Boolean).join(' | ');
+        lines.push([o.entity, o.legacyKey, o.key, o.result, detail].map(cell).join(';'));
+    }
     return `${lines.join('\n')}\n`;
 }
