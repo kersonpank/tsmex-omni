@@ -34,7 +34,36 @@
         "start": 1
       },
       "archiveKey": "codigo",
-      "metaKey": "totregs"
+      "metaKey": "totregs",
+      "sync": "hourly"
+    },
+    {
+      "name": "pedido_evolucao",
+      "path": "/mobile/pedidos/json/acha_evolucao.php",
+      "format": "json",
+      "listPath": "evolucao",
+      "sync": "hourly",
+      "query": {
+        "pedido": "{id}"
+      },
+      "split": {
+        "type": "ids",
+        "fromJob": "pedidos",
+        "idField": "codigo",
+        "refreshWhile": {
+          "dateField": "dtsolic",
+          "refreshDays": 30,
+          "anyOf": [
+            {
+              "status": "^(?!C$|CANCELAD[OA]$|ENTREGUE$).*$",
+              "entregue": "^(?:|0|N)$",
+              "entrega": "^(?:|0|N)$"
+            }
+          ]
+        }
+      },
+      "archiveIdField": "pedido",
+      "archiveKey": "evolucaoid"
     },
     {
       "name": "pessoa_detalhe",
@@ -61,7 +90,8 @@
           "documento": "unpaddedDigits"
         }
       },
-      "archiveWhole": true
+      "archiveWhole": true,
+      "sync": "daily"
     },
     {
       "name": "cliente_detalhe",
@@ -81,7 +111,8 @@
           "ultmov": "^(?:(?:202[3-9]|20[3-9][0-9]|2[1-9][0-9]{2})-\\d{2}-\\d{2}|\\d{2}/\\d{2}/(?:202[3-9]|20[3-9][0-9]|2[1-9][0-9]{2}))$"
         }
       },
-      "archiveWhole": true
+      "archiveWhole": true,
+      "sync": "daily"
     },
     {
       "name": "cliente_vinculos",
@@ -102,7 +133,8 @@
         }
       },
       "archiveWhole": true,
-      "archiveList": true
+      "archiveList": true,
+      "sync": "daily"
     },
     {
       "name": "motorista_detalhe",
@@ -128,7 +160,8 @@
           "documento": "\\d"
         }
       },
-      "archiveWhole": true
+      "archiveWhole": true,
+      "sync": "daily"
     },
     {
       "name": "veiculo_detalhe",
@@ -142,7 +175,8 @@
         "fromJob": "veiculos",
         "idField": "placa"
       },
-      "archiveWhole": true
+      "archiveWhole": true,
+      "sync": "daily"
     },
     {
       "name": "vendedor_detalhe",
@@ -156,7 +190,8 @@
         "fromJob": "vendedores",
         "idField": "codven"
       },
-      "archiveWhole": true
+      "archiveWhole": true,
+      "sync": "daily"
     },
     {
       "name": "cat_situacoes",
@@ -164,7 +199,8 @@
       "format": "json",
       "archiveWhole": true,
       "archiveList": true,
-      "archiveFileKey": "all"
+      "archiveFileKey": "all",
+      "sync": "daily"
     },
     {
       "name": "cat_pagamentos",
@@ -172,7 +208,8 @@
       "format": "json",
       "archiveWhole": true,
       "archiveList": true,
-      "archiveFileKey": "all"
+      "archiveFileKey": "all",
+      "sync": "daily"
     },
     {
       "name": "cat_atividades",
@@ -180,7 +217,8 @@
       "format": "json",
       "archiveWhole": true,
       "archiveList": true,
-      "archiveFileKey": "all"
+      "archiveFileKey": "all",
+      "sync": "daily"
     },
     {
       "name": "cat_ocorrencias",
@@ -188,7 +226,8 @@
       "format": "json",
       "archiveWhole": true,
       "archiveList": true,
-      "archiveFileKey": "all"
+      "archiveFileKey": "all",
+      "sync": "daily"
     },
     {
       "name": "cat_relacoes",
@@ -196,7 +235,8 @@
       "format": "json",
       "archiveWhole": true,
       "archiveList": true,
-      "archiveFileKey": "all"
+      "archiveFileKey": "all",
+      "sync": "daily"
     },
     {
       "name": "cat_tipos_veiculo",
@@ -204,7 +244,8 @@
       "format": "json",
       "archiveWhole": true,
       "archiveList": true,
-      "archiveFileKey": "all"
+      "archiveFileKey": "all",
+      "sync": "daily"
     },
     {
       "name": "usuarios",
@@ -216,13 +257,16 @@
         "liberado": "*",
         "pessoa": "",
         "nroLinhas": "500"
-      }
+      },
+      "sync": "daily"
     },
     {
       "name": "agentes",
       "path": "/mobile/agentes/json/lista.php",
       "format": "json",
-      "metaKey": "totregs"
+      "metaKey": "totregs",
+      "sync": "daily"
     }
-  ]
+  ],
+  "syncMonths": 2
 }

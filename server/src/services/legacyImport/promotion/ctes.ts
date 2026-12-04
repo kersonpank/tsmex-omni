@@ -4,7 +4,7 @@ import prisma from '../../../lib/prisma.js';
 import { updateHistoryRows } from './bulkHistory.js';
 import { HISTORY_BATCH_SIZE, legacyDate, legacyNumber, loadPromotedOrders } from './historySource.js';
 import { orderCode } from './orderSource.js';
-import { forEachLegacyBatch, text } from './source.js';
+import { forEachLegacyBatch, movementFrom, text } from './source.js';
 import type { PromotionHandler, PromotionOutcome } from './types.js';
 
 const externalSelect = {
@@ -85,12 +85,17 @@ export const promoteCtes: PromotionHandler = async (ctx) => {
 
         for (const { legacyKey, data } of rows) {
             const key = `legado:cte:${legacyKey}`;
-            const report = (result: PromotionOutcome['result'], detail?: string) => outcomes.push({ entity: 'ctes', legacyKey, key, result, detail });
+            const report = (result: PromotionOutcome['result'], detail?: string) => outcomes.push({ entity: 'ctes', group: text(data, 'empresa').toUpperCase() === 'MIN' ? 'minutas' : 'ctes', legacyKey, key, result, detail });
+            const company = text(data, 'empresa').toUpperCase();
+            const minuta = company === 'MIN';
+            const doc = minuta ? undefined : docByRef.get(`cte:${legacyKey}`);
+            const existing = storedByRef.get(key);
+            const date = doc?.issuedAt ?? legacyDate(data.dt_emissao) ?? existing?.createdAt;
+            if (ctx.incremental && (!date || date < movementFrom(ctx, 'ctes') || date >= ctx.until)) continue;
             const code = text(data, 'pedido');
             const order = orders.get(orderCode(code) ?? '');
             if (!order) { report('rejected', `pedido ausente ou fora do recorte | ${code}`); continue; }
 
-            const company = text(data, 'empresa').toUpperCase();
             const hubCode = Object.hasOwn(ctx.hubMap, company) ? ctx.hubMap[company] : undefined;
             const hubId = hubCode ? hubIds.get(hubCode) : undefined;
             if (!hubId) {
@@ -98,11 +103,7 @@ export const promoteCtes: PromotionHandler = async (ctx) => {
                 continue;
             }
 
-            const minuta = company === 'MIN';
-            const doc = minuta ? undefined : docByRef.get(`cte:${legacyKey}`);
-            const existing = storedByRef.get(key);
-            const createdAt = doc?.issuedAt ?? legacyDate(data.dt_emissao) ?? existing?.createdAt ?? ctx.now;
-            const values = cteValues(data, order.orderId, hubId, minuta, doc, createdAt);
+            const values = cteValues(data, order.orderId, hubId, minuta, doc, date ?? ctx.now);
             const detail = values.cteStatusReason ?? undefined;
             if (!existing) {
                 inserts.push({ ...values, legacyRef: key });

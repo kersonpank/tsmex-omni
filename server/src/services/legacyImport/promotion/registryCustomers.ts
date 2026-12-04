@@ -126,7 +126,7 @@ export const promoteCustomerDetails: PromotionHandler = async (ctx) => {
     });
 
     const links: PromotionOutcome[] = [];
-    for (const { data, legacyKey } of await loadLegacyRows('cliente_vinculos')) {
+    for (const { data, legacyKey } of await loadLegacyRows('cliente_vinculos', ctx.incremental?.changedSince)) {
         const items = objects(data.items);
         if (!items.length && Array.isArray(data.items)) {
             links.push({ entity: 'clientes_detalhe', legacyKey: `vinculos:${legacyKey}`, key: legacyKey, result: 'unchanged', detail: 'nenhuma pessoa vinculada' });

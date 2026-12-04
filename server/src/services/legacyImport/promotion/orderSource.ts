@@ -1,8 +1,11 @@
+import { legacyTripStatus, loadTripSources } from './tripSource.js';
 import type { OrderStatus, Prisma } from '@prisma/client';
 import prisma from '../../../lib/prisma.js';
 import { resolveLegacyDocument } from './documents.js';
+import { keyOf } from './registryAdapters.js';
+import { orderOccurrences } from './registryCatalogs.js';
 import { legacyDate, LEGACY_ORDER_PREFIX } from './historySource.js';
-import { forEachLegacyBatch, loadLegacyRows, text } from './source.js';
+import { chunk, forEachLegacyBatch, loadLegacyRows, movementFrom, text } from './source.js';
 import type { LegacySourceRow, PlannedAccountCompany, PromotionContext, PromotionOutcome } from './types.js';
 
 export const ORDER_BATCH = 500;
@@ -31,7 +34,7 @@ export interface LegacyOrderSeed {
     account: PayerAccount | null;
     warnings: string[];
     notes: LegacySourceRow[];
-    evolution: LegacySourceRow[];
+    evolution: Array<{ id: string; at: Date; status: OrderStatus | null; occurrenceTypeId: string | null; description: string }>;
     collection: LegacySourceRow[];
 }
 
@@ -143,15 +146,34 @@ async function indexAccounts(ctx: PromotionContext) {
     return { byDoc, byName };
 }
 
-export function evolutionData(data: Data): Data[] {
-    const children = data.historico ?? data.evolucao;
-    return Array.isArray(children)
-        ? children.filter((item): item is Data => !!item && typeof item === 'object' && !Array.isArray(item))
-        : [data];
-}
+const populated = (raw: unknown) => !/^(|0|N|NAO|NÃO|FALSE|NULL|0000-00-00(?: 00:00:00)?|00\/00\/0000|-+)$/i.test(String(raw ?? '').trim());
 
-const eventFilled = (raw: unknown) => !/^(|0|N|NAO|NÃO|FALSE|NULL|0000-00-00(?: 00:00:00)?|00\/00\/0000|-+)$/i.test(String(raw ?? '').trim());
-const hasDelivery = (rows: LegacySourceRow[]) => rows.some(({ data }) => evolutionData(data).some((event) => eventFilled(event.entrega) || eventFilled(event.entregue)));
+export function orderEvolution(rows: LegacySourceRow[], occurrences: Awaited<ReturnType<typeof orderOccurrences>>, createdAt: Date) {
+    const events = new Map<string, LegacyOrderSeed['evolution'][number]>();
+    let unknown = false;
+    for (const { data } of rows) {
+        const items = Array.isArray(data.evolucao) ? data.evolucao as Data[] : [data];
+        for (const event of items) {
+            if (!event || typeof event !== 'object') continue;
+            const id = text(event, 'evolucaoid');
+            if (!id || populated(event.estorna_jus)) continue;
+            const code = text(event, 'ocorrencia');
+            const occurrence = occurrences.get(keyOf(code) ?? code);
+            if (!occurrence) unknown = true;
+            const description = text(event, 'descricao') || occurrence?.description || `Ocorrência do legado ${code}`.trim();
+            const label = description.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+            const at = legacyDate(event.datahr) ?? legacyDate(event.data, event.hr_saida) ?? legacyDate(event.datafmt) ?? createdAt;
+            let status: OrderStatus | null = null;
+            if (/^(?:pedido\s+)?cancelad[oa]\b|^cancelamento (?:do|de) pedido\b/.test(label)) status = 'CANCELLED';
+            else if (occurrence?.meansDelivered) status = 'DELIVERED';
+            else if (occurrence?.appliesToDelivery && (/^(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(text(event, 'hr_saida')) || /\bsaiu para entrega\b|\bsaida para entrega\b/.test(label))) status = 'OUT_FOR_DELIVERY';
+            else if (/\bdesembarque (?:realizado|confirmado)\b|\b(?:chegada|recebido) (?:no|em) (?:deposito|hub)\b/.test(label)) status = 'AT_HUB';
+            else if (occurrence?.appliesToTransit) status = 'IN_TRANSIT';
+            events.set(id, { id, at, status, occurrenceTypeId: occurrence?.id ?? null, description: [description, text(event, 'observacoes')].filter(Boolean).join(' · ') });
+        }
+    }
+    return { events: [...events.values()].sort((a, b) => a.at.getTime() - b.at.getTime() || a.id.localeCompare(b.id, 'en', { numeric: true })), unknown };
+}
 
 const sources = new WeakMap<PromotionContext, Promise<{ orders: LegacyOrderSeed[]; outcomes: PromotionOutcome[] }>>();
 
@@ -191,7 +213,7 @@ async function readOrderSeeds(ctx: PromotionContext): Promise<{ orders: LegacyOr
         const withTime = legacyDate(dateInput, timeInput);
         const createdAt = withTime ?? legacyDate(dateInput);
         if (!createdAt) { reject(row, code, 'data de solicitação inválida'); return []; }
-        if (createdAt < ctx.from || createdAt >= ctx.until) { reject(row, code, 'pedido fora do recorte'); return []; }
+        if (createdAt < movementFrom(ctx, 'pedidos') || createdAt >= ctx.until) { if (!ctx.incremental) reject(row, code, 'pedido fora do recorte'); return []; }
         return [{ code, row, data, detail, createdAt, cancelled, invalidTime: !withTime }];
     });
     if (!dated.length) return { orders: [], outcomes };
@@ -199,7 +221,7 @@ async function readOrderSeeds(ctx: PromotionContext): Promise<{ orders: LegacyOr
     const codes = new Set(dated.map(({ code }) => code));
     const peopleIds = new Set(dated.flatMap(({ detail }) => partyRoles.map((role) => text(detail, role))).filter(Boolean));
     const people = new Map<string, Data>();
-    const [, accounts, notes, evolution, collection, ctes] = await Promise.all([
+    const [, accounts, notes, evolution, collection, ctes, occurrences, tripSources] = await Promise.all([
         peopleIds.size ? forEachLegacyBatch('pessoas', ORDER_BATCH, async (page) => {
             for (const row of page) {
                 const id = text(row.data, 'pessoaid') || row.legacyKey;
@@ -207,8 +229,28 @@ async function readOrderSeeds(ctx: PromotionContext): Promise<{ orders: LegacyOr
             }
         }) : 0,
         indexAccounts(ctx), groupedRows('notas', codes), groupedRows('pedido_evolucao', codes, true),
-        groupedRows('pedido_coleta', codes, true), groupedRows('ctes', codes),
+        groupedRows('pedido_coleta', codes, true), groupedRows('ctes', codes), orderOccurrences(ctx), loadTripSources(),
     ]);
+    const openTrips = tripSources.trips.filter((trip) => legacyTripStatus(trip, ctx.now) === 'IN_PROGRESS');
+    const local = openTrips.length ? await prisma.manifest.findMany({
+        where: { legacyRef: { in: openTrips.map((trip) => `legado:viagem:${trip.number}`) }, status: { in: ['COMPLETED', 'CANCELLED'] },
+            OR: [{ legacyProjectedStatus: 'IN_PROGRESS' }, { fiscalClosureTask: { isNot: null } }] },
+        select: { legacyRef: true },
+    }) : [];
+    const localRefs = new Set(local.map((trip) => trip.legacyRef));
+    const traveling = new Set(openTrips.filter((trip) => !localRefs.has(`legado:viagem:${trip.number}`))
+        .flatMap((trip) => trip.orderCodes.map(orderCode)));
+    const cteKeys = [...new Set([...ctes.values()].flat().filter(({ data }) =>
+        text(data, 'empresa').toUpperCase() !== 'MIN' && !/^(C|S|1|SIM|CANCELAD[OA])$/i.test(text(data, 'statuscan')))
+        .map((row) => `cte:${row.legacyKey}`))];
+    const authorizedRefs = new Set<string | null>();
+    for (const refs of chunk(cteKeys, ORDER_BATCH)) {
+        const documents = await prisma.externalFiscalDocument.findMany({
+            where: { model: 'CTE', status: 'AUTHORIZED', legacyRef: { in: refs }, protocol: { not: null }, authorizedAt: { not: null } },
+            select: { legacyRef: true },
+        });
+        for (const document of documents) authorizedRefs.add(document.legacyRef);
+    }
     const sixtyDaysAgo = ctx.now.getTime() - 60 * 24 * 60 * 60 * 1000;
     const orders: LegacyOrderSeed[] = dated.map(({ code, row, data, detail, createdAt, cancelled, invalidTime }) => {
         const parties = Object.fromEntries(partyRoles.map((role) => [role, party(role, detail, data, people)])) as LegacyOrderSeed['parties'];
@@ -223,13 +265,19 @@ async function readOrderSeeds(ctx: PromotionContext): Promise<{ orders: LegacyOr
         const warnings: string[] = [];
         if (!account) warnings.push((byName?.size ?? 0) > 1 ? 'nome do tomador com mais de uma conta' : 'tomador sem conta identificada');
         if (invalidTime) warnings.push('horário de solicitação inválido; usada a data');
-        const events = evolution.get(code) ?? [];
-        const oldCte = createdAt.getTime() < sixtyDaysAgo && (ctes.get(code) ?? []).some(({ data: cte }) => {
-            const company = text(cte, 'empresa').toUpperCase();
-            return company !== '' && company !== 'MIN' && !/^(C|S|1|SIM|CANCELAD[OA])$/i.test(text(cte, 'statuscan'));
-        });
+        const { events, unknown } = orderEvolution(evolution.get(code) ?? [], occurrences, createdAt);
+        if (unknown) warnings.push('ocorrência ausente do catálogo; aplicado o critério histórico de CT-e quando necessário');
+        // Pedido com mais de 60 dias e documento de frete válido (CT-e autorizado ou minuta não cancelada) já foi entregue,
+        // mesmo que o Lonngren não tenha a ocorrência de entrega: sem isso, milhares de pedidos antigos ficariam em aberto.
+        const oldDocument = createdAt.getTime() < sixtyDaysAgo && (ctes.get(code) ?? []).some((row) => authorizedRefs.has(`cte:${row.legacyKey}`)
+            || (text(row.data, 'empresa').toUpperCase() === 'MIN' && !/^(C|S|1|SIM|CANCELAD[OA])$/i.test(text(row.data, 'statuscan'))));
         const orderCancelled = cancelled || [data, detail].some((fields) => /^(C|CANCELAD[OA])$/i.test(text(fields, 'status')));
-        const status = orderCancelled ? 'CANCELLED' : (hasDelivery(events) || oldCte) ? 'DELIVERED' : 'PENDING';
+        const latest = [...events].reverse().find((event) => event.status)?.status;
+        const status: OrderStatus = orderCancelled ? 'CANCELLED'
+            : latest === 'DELIVERED' ? 'DELIVERED'
+                : traveling.has(code) ? 'IN_TRANSIT'
+                    : oldDocument ? 'DELIVERED'
+                        : latest ?? 'PENDING';
         return {
             row, data, details: detail, code, createdAt, parties, payerName, freightTerm, status, account, warnings,
             notes: notes.get(code) ?? [], evolution: events, collection: collection.get(code) ?? [],

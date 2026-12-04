@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { TSM_OWN_NUMBER_FLOOR } from '../gestaos/lib/sistemaForms';
 import { fiscalDistribuicaoApi, fiscalEmittersApi, hubsApi, personsApi, uploadApi } from '../../lib/api';
 import { useAuthStore } from '../../store/authStore';
 import type { FiscalAcbrDiagnostics, FiscalEmitter, FiscalProvider, FiscalTaxRegime, Hub, Person } from '../../types/index';
@@ -89,7 +90,7 @@ const emptyForm: FormState = {
   cteSeries: 1,
   lastCteNumber: 0,
   lastDceNumber: 0,
-  lastMinutaNumber: 0,
+  lastMinutaNumber: TSM_OWN_NUMBER_FLOOR,
   environment: 'HOMOLOGACAO',
   efreteEnvironment: 'HOMOLOGACAO',
   provider: 'SIMULATED',
@@ -142,7 +143,7 @@ function emitterToForm(emitter: FiscalEmitter): FormState {
     cteSeries: emitter.cteSeries ?? 1,
     lastCteNumber: emitter.lastCteNumber ?? 0,
     lastDceNumber: emitter.lastDceNumber ?? 0,
-    lastMinutaNumber: emitter.lastMinutaNumber ?? 0,
+    lastMinutaNumber: emitter.lastMinutaNumber ?? TSM_OWN_NUMBER_FLOOR,
     environment: emitter.environment,
     efreteEnvironment: emitter.efreteEnvironment ?? 'HOMOLOGACAO',
     provider: emitter.provider ?? 'SIMULATED',
@@ -416,7 +417,7 @@ const IdentidadeVisualTab: React.FC = () => {
         cteSeries: Number(form.cteSeries) || 1,
         lastCteNumber: Math.max(0, Number(form.lastCteNumber) || 0),
         lastDceNumber: Math.max(0, Number(form.lastDceNumber) || 0),
-        lastMinutaNumber: Math.max(0, Number(form.lastMinutaNumber) || 0),
+        lastMinutaNumber: Number(form.lastMinutaNumber),
         environment: form.environment,
         efreteEnvironment: form.efreteEnvironment,
         provider: form.provider,
@@ -591,7 +592,7 @@ const IdentidadeVisualTab: React.FC = () => {
                   <div><span className="font-semibold">Série CT-e:</span> {selectedEmitter.cteSeries}</div>
                   <div><span className="font-semibold">Último CT-e:</span> {selectedEmitter.lastCteNumber ?? 0}</div>
                   <div><span className="font-semibold">Último DC-e:</span> {selectedEmitter.lastDceNumber ?? 0}</div>
-                  <div><span className="font-semibold">Última minuta:</span> {selectedEmitter.lastMinutaNumber ?? 0}</div>
+                  <div><span className="font-semibold">Última minuta:</span> {selectedEmitter.lastMinutaNumber ?? TSM_OWN_NUMBER_FLOOR}</div>
                   <div><span className="font-semibold">CFOP padrão CT-e:</span> {selectedEmitter.defaultCteCfop || '—'}</div>
                   <div><span className="font-semibold">CST padrão CT-e:</span> {selectedEmitter.defaultCteCst || '—'}</div>
                   <div><span className="font-semibold">Provedor:</span> {selectedEmitter.provider === 'ACBR' ? 'ACBr API' : selectedEmitter.provider}</div>
@@ -1091,7 +1092,7 @@ const IdentidadeVisualTab: React.FC = () => {
               </label>
               <label className="block">
                 <span className="text-sm font-medium text-tower-800 dark:text-tower-200">Última minuta</span>
-                <input type="number" min={0} className="admin-focus mt-1 w-full rounded-lg border border-tower-200 bg-white px-3 py-2 dark:border-tower-600 dark:bg-tower-900" value={form.lastMinutaNumber} onChange={(e) => update('lastMinutaNumber', Math.max(0, Number(e.target.value) || 0))} />
+                <input type="number" min={TSM_OWN_NUMBER_FLOOR} className="admin-focus mt-1 w-full rounded-lg border border-tower-200 bg-white px-3 py-2 dark:border-tower-600 dark:bg-tower-900" value={form.lastMinutaNumber} onChange={(e) => update('lastMinutaNumber', Math.max(0, Number(e.target.value) || 0))} />
               </label>
             </div>
           </EmitterAccordion>

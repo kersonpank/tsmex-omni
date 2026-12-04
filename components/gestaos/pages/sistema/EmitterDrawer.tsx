@@ -4,7 +4,7 @@ import { CTE_CFOP_SELECT_OPTIONS, CTE_CST_SELECT_OPTIONS, cfopOptionSelectText }
 import type { FiscalEmitter, FiscalEnvironment, FiscalTaxRegime, MdfeCargoTotalsSource } from '../../../../types/index';
 import { firstError } from '../../lib/comercialForms';
 import { ENVIRONMENT_LABEL } from '../../lib/sistema';
-import { buildEmitterPayload, certificateProblem, emitterToForm, emptyEmitterForm, TAX_REGIME_LABEL, TOTALS_SOURCE_LABEL, validateEmitterForm, type EmitterForm } from '../../lib/sistemaForms';
+import { buildEmitterPayload, certificateProblem, emitterToForm, emptyEmitterForm, TAX_REGIME_LABEL, TOTALS_SOURCE_LABEL, TSM_OWN_NUMBER_FLOOR, validateEmitterForm, type EmitterForm } from '../../lib/sistemaForms';
 import { invalidate } from '../../lib/resource';
 import { Checkbox, FormFooter, FormSection, NumberInput, formatCnpjCpf, useForm } from '../../ui/form';
 import { HubSelect, PersonPicker, toPersonSummary, type PersonSummary } from '../../ui/pickers';
@@ -278,7 +278,7 @@ export const EmitterDrawer: React.FC<{ open: boolean; emitter: FiscalEmitter | n
                     <Field label="Série do MDF-e"><NumberInput value={v.mdfeSeries} onChange={(n) => set('mdfeSeries', n ?? 1)} min={1} aria-label="Série do MDF-e" /></Field>
                     <Field label="Último MDF-e"><NumberInput value={v.lastMdfeNumber} onChange={(n) => set('lastMdfeNumber', n ?? 0)} min={0} aria-label="Último MDF-e" /></Field>
                     <Field label="Último DC-e"><NumberInput value={v.lastDceNumber} onChange={(n) => set('lastDceNumber', n ?? 0)} min={0} aria-label="Último DC-e" /></Field>
-                    <Field label="Última minuta"><NumberInput value={v.lastMinutaNumber} onChange={(n) => set('lastMinutaNumber', n ?? 0)} min={0} aria-label="Última minuta" /></Field>
+                    <Field label="Última minuta"><NumberInput value={v.lastMinutaNumber} onChange={(n) => set('lastMinutaNumber', n ?? TSM_OWN_NUMBER_FLOOR)} min={TSM_OWN_NUMBER_FLOOR} aria-label="Última minuta" /></Field>
                     {v.environment === 'PRODUCAO' && emitter?.environment !== 'PRODUCAO' ? (
                         <div className="col-span-full">
                             <Checkbox

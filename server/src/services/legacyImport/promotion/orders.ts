@@ -1,3 +1,4 @@
+import { TSM_OWN_NUMBER_FLOOR } from '../../orderNumberFloor.js';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
@@ -6,9 +7,7 @@ import { provisionExistingAccountClients, unusablePasswordHash } from '../../bil
 import { updateHistoryRows } from './bulkHistory.js';
 import { resolveLegacyDocument } from './documents.js';
 import { legacyDate, legacyNumber } from './historySource.js';
-import { evolutionData, loadOrderSeeds, ORDER_BATCH, orderPlaces, orderReference, partyRoles, type LegacyOrderSeed, type PayerAccount } from './orderSource.js';
-import { keyOf } from './registryAdapters.js';
-import { occurrenceIds } from './registryCatalogs.js';
+import { loadOrderSeeds, ORDER_BATCH, orderPlaces, orderReference, partyRoles, type LegacyOrderSeed, type PayerAccount } from './orderSource.js';
 import { chunk, text } from './source.js';
 import type { PromotedOrder, PromotionContext, PromotionHandler, PromotionOutcome } from './types.js';
 
@@ -134,13 +133,14 @@ type CurrentDemand = Awaited<ReturnType<typeof currentDemands>>[number];
 function demandIndexes(demands: CurrentDemand[]) {
     return {
         byNumber: new Map(demands.map((demand) => [demand.orderNumber, demand])),
-        byRef: new Map(demands.filter((demand) => demand.sourceType === 'LEGACY').map((demand) => [demand.externalReference, demand])),
+        legacyByNumber: new Map(demands.filter((demand) => demand.sourceType === 'LEGACY' && (!demand.order || demand.order.intakeMode === 'LEGADO')).map((demand) => [demand.orderNumber, demand])),
+        byRef: new Map(demands.filter((demand) => demand.sourceType === 'LEGACY' && (!demand.order || demand.order.intakeMode === 'LEGADO')).map((demand) => [demand.externalReference, demand])),
     };
 }
 
 function isCollision({ byNumber }: ReturnType<typeof demandIndexes>, { code }: LegacyOrderSeed): boolean {
     const owner = byNumber.get(Number(code));
-    return !!owner && (owner.sourceType !== 'LEGACY' || owner.externalReference !== orderReference(code));
+    return !!owner && (owner.sourceType !== 'LEGACY' || Boolean(owner.order && owner.order.intakeMode !== 'LEGADO') || Boolean(owner.externalReference && owner.externalReference !== orderReference(code)));
 }
 
 // Os IDs das notas e eventos importados são estáveis por pedido e linha de origem.
@@ -182,16 +182,15 @@ function stableJson(value: Record<string, unknown>): string {
         ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 }
 
-function historyRows({ evolution, collection, createdAt }: LegacyOrderSeed, orderId: string, occurrences: ReadonlyMap<string, string>) {
-    const items: Array<Prisma.OrderHistoryCreateManyInput & { id: string }> = evolution.flatMap(({ id, data }) => evolutionData(data).map((event, index) => ({
-        id: `${IMPORTED_CHILD_PREFIX}evolucao:${orderId}:${id}:${index}`,
+function historyRows({ evolution, collection, createdAt }: LegacyOrderSeed, orderId: string) {
+    const items: Array<Prisma.OrderHistoryCreateManyInput & { id: string }> = evolution.map((event) => ({
+        id: `${IMPORTED_CHILD_PREFIX}evolucao:${orderId}:${event.id}`,
         orderId,
-        eventType: 'NOTE',
-        occurrenceTypeId: occurrences.get(keyOf(event.ocorrencia_edi ?? event.ocorrencia ?? event.codigo) ?? '') ?? null,
-        description: [text(event, 'descricao'), text(event, 'ocorrencia_edi'), text(event, 'ocorrencia_nfs'), text(event, 'justifica')].filter(Boolean).join(' · ')
-            || `Evolução do legado${text(event, 'codigo') ? ` ${text(event, 'codigo')}` : ''}`,
-        createdAt: eventDate(event) ?? createdAt,
-    })));
+        eventType: event.status && event.status !== 'PENDING' ? event.status : 'NOTE',
+        occurrenceTypeId: event.occurrenceTypeId,
+        description: event.description,
+        createdAt: event.at,
+    }));
     items.push(...collection.map(({ id, data }) => ({
         id: `${IMPORTED_CHILD_PREFIX}coleta:${orderId}:${id}`,
         orderId,
@@ -203,10 +202,10 @@ function historyRows({ evolution, collection, createdAt }: LegacyOrderSeed, orde
     return items;
 }
 
-function makeRows(seed: LegacyOrderSeed, ids: { demandId: string; orderId: string }, clientId: string | null, people: Awaited<ReturnType<typeof personsByDocument>>, occurrences: ReadonlyMap<string, string>) {
+function makeRows(seed: LegacyOrderSeed, ids: { demandId: string; orderId: string }, clientId: string | null, people: Awaited<ReturnType<typeof personsByDocument>>) {
     const { demandId, orderId } = ids;
     const notes = noteRows(seed, orderId);
-    const history = historyRows(seed, orderId, occurrences);
+    const history = historyRows(seed, orderId);
     const { origin, destination } = orderPlaces(seed);
     const originName = placeName(origin);
     const destinationName = placeName(destination);
@@ -289,14 +288,14 @@ function syncChildren<T extends { id: string; orderId: string }>(wanted: T[], pr
     return { created, updated, deleted };
 }
 
-async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSeed[], occurrences: ReadonlyMap<string, string>) {
+async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSeed[]) {
     const outcomes: PromotionOutcome[] = [];
     const promoted = new Map<string, PromotedOrder>();
     const reject = ({ row, code }: LegacyOrderSeed, detail: string) => outcomes.push({ entity: 'pedidos', legacyKey: row.legacyKey, key: code, result: 'rejected', detail });
     const current = demandIndexes(await currentDemands(tx, batch));
     const candidates = batch.filter((seed) => {
         if (!isCollision(current, seed)) return true;
-        reject(seed, 'número de pedido já usado por outro registro do TSM');
+        reject(seed, 'número já usado por pedido criado no TSM');
         return false;
     });
     if (!candidates.length) return { outcomes, promoted };
@@ -312,10 +311,10 @@ async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSee
     const people = await ensurePersons(tx, ctx, [...documents], peopleSeeds);
     const clients = await clientsByAccount(tx, [...new Set(candidates.flatMap(({ account }) => account ? [account.id] : []))]);
     const plans = candidates.map((seed) => {
-        const previous = current.byRef.get(orderReference(seed.code));
+        const previous = current.byRef.get(orderReference(seed.code)) ?? current.legacyByNumber.get(Number(seed.code));
         const clientId = seed.account ? ctx.plannedClients.get(seed.account.id) ?? clients.get(seed.account.id) ?? null : null;
         const ids = { demandId: previous?.id ?? randomUUID(), orderId: previous?.order?.id ?? randomUUID() };
-        return { seed, previous, clientId, ...makeRows(seed, ids, clientId, people, occurrences) };
+        return { seed, previous, clientId, ...makeRows(seed, ids, clientId, people) };
     });
 
     const newDemands = plans.filter(({ previous }) => !previous).map(({ demand }) => demand);
@@ -335,11 +334,7 @@ async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSee
         tx.orderHistory.findMany({ where: { orderId: { in: orderIds }, id: { startsWith: IMPORTED_CHILD_PREFIX } } }),
     ]);
     const notes = syncChildren(accepted.flatMap((plan) => plan.notes), oldNotes);
-    const knownOccurrences = new Map(oldHistory.map(({ id, occurrenceTypeId }) => [id, occurrenceTypeId]));
-    const wantedHistory = accepted.flatMap((plan) => plan.history).map((row) => ({
-        ...row, occurrenceTypeId: knownOccurrences.get(row.id) ?? row.occurrenceTypeId,
-    }));
-    const history = syncChildren(wantedHistory, oldHistory);
+    const history = syncChildren(accepted.flatMap((plan) => plan.history), oldHistory);
     const changedChildren = new Set([...notes.created, ...notes.updated, ...notes.deleted, ...history.created, ...history.updated, ...history.deleted].map(({ orderId }) => orderId));
     const changedDemands = accepted.filter(({ demand, previous }) => previous && differs(previous, demand));
     const changedOrders = accepted.filter(({ order, previous }) => previous?.order && differs(previous.order, order));
@@ -371,9 +366,8 @@ async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSee
 export const promoteOrders: PromotionHandler = async (ctx) => {
     const source = await loadOrderSeeds(ctx);
     const outcomes = [...source.outcomes];
-    const occurrences = source.orders.length ? await occurrenceIds(ctx) : new Map<string, string>();
     for (const batch of chunk(source.orders, ORDER_BATCH)) {
-        const result = ctx.dryRun ? await promoteBatch(prisma, ctx, batch, occurrences) : await prisma.$transaction((tx) => promoteBatch(tx, ctx, batch, occurrences), { timeout: 60_000 });
+        const result = ctx.dryRun ? await promoteBatch(prisma, ctx, batch) : await prisma.$transaction((tx) => promoteBatch(tx, ctx, batch), { timeout: 60_000 });
         outcomes.push(...result.outcomes);
         for (const [code, order] of result.promoted) {
             ctx.plannedOrders.set(code, order);
@@ -389,7 +383,7 @@ export async function raiseLegacyOrderSequence(ctx: PromotionContext): Promise<v
     if (ctx.dryRun || !ctx.maxLegacyOrderNumber) return;
     await prisma.$executeRaw`
         INSERT INTO "OrderSequenceConfig" (id, "lastNumber", "updatedAt")
-        VALUES ('global', ${ctx.maxLegacyOrderNumber}, CURRENT_TIMESTAMP)
+        VALUES ('global', ${Math.max(ctx.maxLegacyOrderNumber, TSM_OWN_NUMBER_FLOOR)}, CURRENT_TIMESTAMP)
         ON CONFLICT (id) DO UPDATE
         SET "lastNumber" = EXCLUDED."lastNumber", "updatedAt" = CURRENT_TIMESTAMP
         WHERE "OrderSequenceConfig"."lastNumber" < EXCLUDED."lastNumber"

@@ -756,6 +756,25 @@ export async function completeManifest(
 
     const tripType = assertOperationalTripType(manifest.tripType);
     const now = new Date();
+    if (manifest.legacyRef?.startsWith('legado:viagem:')) {
+        const settings = await prisma.operationSettings.findUnique({ where: { id: 'global' }, select: { legacyCutoverAt: true } });
+        if (!settings?.legacyCutoverAt || settings.legacyCutoverAt > now) {
+            throw new AppError('Registre a virada do Lonngren antes de concluir uma viagem legada no TSM.', 422);
+        }
+        if (tripType === 'TRANSFER' && !manifest.destHubId) {
+            if (actor?.role !== 'ADMIN') throw new AppError('Só ADMIN pode concluir viagem legada sem hub de destino.', 403);
+            if (options?.arrivals?.length) throw new AppError('Configure o hub de destino para registrar a conferência das cargas.', 422);
+            await guardStaleState(() => prisma.$transaction(async (tx) => {
+                await tx.manifest.update({
+                    where: { id: manifestId, status: 'IN_PROGRESS' },
+                    data: { status: 'COMPLETED', completedAt: now, ...(options?.kmChegada != null ? { kmChegada: options.kmChegada } : {}) },
+                });
+                await tx.orderLeg.updateMany({ where: { manifestId }, data: { completedAt: now } });
+                await tx.fiscalClosureTask.upsert({ where: { manifestId }, create: { manifestId }, update: { status: 'PENDING', reason: null } });
+            }), STALE_TRIP_MESSAGE);
+            return { arrivals: null };
+        }
+    }
 
     if (tripType !== 'TRANSFER') assertNoArrivalsForDelivery(options?.arrivals);
     if (tripType === 'TRANSFER_DELIVERY') throw new AppError('Viagem mista sem paradas de descarga definidas; regularize os trechos antes de concluir.', 422);

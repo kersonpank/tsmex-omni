@@ -1,3 +1,6 @@
+import type { Prisma } from '@prisma/client';
+import { AppError } from '../../../middleware/errorHandler.js';
+
 export interface EmitterNumbering {
     id: string;
     displayName: string | null;
@@ -78,8 +81,65 @@ export function buildNumberingStatus(emitters: EmitterNumbering[], external: Ext
             environment: e.environment,
             cte: row('CTE', e.cteSeries, e.lastCteNumber),
             mdfe: row('MDFE', e.mdfeSeries, e.lastMdfeNumber),
-            /** Todas as séries que o legado usou neste CNPJ/ambiente, para escolher uma livre. */
+            /** Todas as séries que o legado usou neste CNPJ/ambiente, para conferir a virada. */
             legacySeries: mine.map((x) => ({ model: x.model, series: x.series, lastNumber: x.lastNumber, lastIssuedAt: x.lastIssuedAt, count: x.count })),
         };
     });
+}
+
+export interface LegacySeriesScope {
+    cnpj: string;
+    model: 'CTE' | 'MDFE' | 'DCE';
+    series: number;
+    environment: 'PRODUCAO' | 'HOMOLOGACAO';
+}
+
+export async function assertSeriesFreeFromLegacy(db: Prisma.TransactionClient, scope: LegacySeriesScope, nextNumber: number, now = new Date()) {
+    const emitterCnpj = scope.cnpj.replace(/\D/g, '');
+    const cutover = scope.model === 'DCE' ? await hasLegacyCutover(db, now) : await assertCteMdfeCutover(db, emitterCnpj, now);
+    if (!cutover && scope.model !== 'DCE') return;
+    const legacy = await db.externalFiscalDocument.findFirst({
+        where: { emitterCnpj, model: scope.model, series: scope.series, environment: scope.environment },
+        orderBy: { number: 'desc' },
+        select: { number: true },
+    });
+    if (!legacy) return;
+    const label = { CTE: 'CT-e', MDFE: 'MDF-e', DCE: 'DC-e' }[scope.model];
+    if (!cutover) {
+        throw new AppError(`O Lonngren ainda emite ${label} na série ${scope.series} deste CNPJ. Até a virada, use outra série no emitente (Cadastro → Emitentes).`, 422);
+    }
+    if (legacy.number >= nextNumber) {
+        throw new AppError(`O Lonngren está à frente na série ${scope.series} de ${label}: grave o último número (${legacy.number}) antes de emitir.`, 422);
+    }
+}
+
+export async function hasLegacyCutover(db: Prisma.TransactionClient, now = new Date()) {
+    const settings = await db.operationSettings.findUnique({ where: { id: 'global' }, select: { legacyCutoverAt: true } });
+    return !!settings?.legacyCutoverAt && settings.legacyCutoverAt <= now;
+}
+
+/**
+ * Minuta não é fiscal, mas na coexistência o Lonngren continua numerando as minutas do mesmo CNPJ: até a virada, o TSM
+ * não emite minuta para CNPJ que já tem documento do Lonngren no arquivo fiscal. Hubs com CNPJ próprio seguem emitindo.
+ */
+export async function assertMinutaCutover(db: Prisma.TransactionClient, cnpj: string | null | undefined, now = new Date()) {
+    if (await hasLegacyCutover(db, now)) return;
+    const digits = String(cnpj ?? '').replace(/\D/g, '');
+    if (!digits) return;
+    const external = await db.externalFiscalDocument.findFirst({ where: { emitterCnpj: digits }, select: { id: true } });
+    if (external) {
+        throw new AppError('Até a virada do Lonngren, as minutas deste CNPJ são emitidas só no Lonngren. Registre a virada em Sistema → Legado.', 422);
+    }
+}
+
+export async function assertCteMdfeCutover(db: Prisma.TransactionClient, cnpj: string | null | undefined, now = new Date()) {
+    const cutover = await hasLegacyCutover(db, now);
+    const digits = String(cnpj ?? '').replace(/\D/g, '');
+    if (!cutover && digits) {
+        const external = await db.externalFiscalDocument.findFirst({ where: { emitterCnpj: digits }, select: { id: true } });
+        if (external) {
+            throw new AppError('Até a virada do Lonngren, CT-e/MDF-e deste CNPJ são emitidos só no Lonngren. Registre a virada em Sistema → Legado.', 422);
+        }
+    }
+    return cutover;
 }

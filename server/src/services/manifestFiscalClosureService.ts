@@ -54,8 +54,8 @@ export async function closeFiscalDocumentsForCompletedManifest(manifestId: strin
                 }
             }
 
-            await prisma.manifestFiscalDocument.update({
-                where: { id: doc.id },
+            await prisma.manifestFiscalDocument.updateMany({
+                where: { id: doc.id, status: 'AUTHORIZED' },
                 data: { status: 'CLOSED', closedAt: new Date() },
             });
         } catch (e) {

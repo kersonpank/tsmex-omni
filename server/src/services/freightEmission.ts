@@ -1,65 +1,40 @@
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { assertSeriesFreeFromLegacy, type LegacySeriesScope } from './fiscal/external/numberingStatus.js';
+import { TSM_OWN_NUMBER_FLOOR } from './orderNumberFloor.js';
 
-/**
- * Obtém o próximo número de Minuta para o Hub (emissor).
- * Incrementa lastMinutaNumber atomicamente e retorna o número atribuído.
- */
-export async function getNextMinutaNumber(hubId: string): Promise<number> {
-    const hub = await prisma.hub.update({
-        where: { id: hubId },
-        data: { lastMinutaNumber: { increment: 1 } },
-        select: { lastMinutaNumber: true },
-    });
-    return hub.lastMinutaNumber;
+async function reserveMinuta(db: Prisma.TransactionClient, table: 'Hub' | 'FiscalEmitter', id: string): Promise<number> {
+    const model = table === 'Hub' ? Prisma.raw('"Hub"') : Prisma.raw('"FiscalEmitter"');
+    const [row] = await db.$queryRaw<Array<{ lastMinutaNumber: number }>>`
+        UPDATE ${model} SET "lastMinutaNumber" = GREATEST("lastMinutaNumber", ${TSM_OWN_NUMBER_FLOOR}) + 1,
+            "updatedAt" = CURRENT_TIMESTAMP
+        WHERE id = ${id} RETURNING "lastMinutaNumber"
+    `;
+    if (!row) throw new AppError('Emissor da minuta não encontrado.', 404);
+    return row.lastMinutaNumber;
 }
 
-/**
- * Obtém o próximo número de CT-e para o Hub (emissor).
- * Incrementa lastCteNumber atomicamente e retorna o número atribuído.
- */
-export async function getNextCteNumber(hubId: string): Promise<number> {
-    const hub = await prisma.hub.update({
-        where: { id: hubId },
-        data: { lastCteNumber: { increment: 1 } },
-        select: { lastCteNumber: true },
-    });
-    return hub.lastCteNumber;
-}
+export const getNextMinutaNumber = (hubId: string, db: Prisma.TransactionClient = prisma) => reserveMinuta(db, 'Hub', hubId);
+export const getNextFiscalEmitterMinutaNumber = (emitterId: string, db: Prisma.TransactionClient = prisma) => reserveMinuta(db, 'FiscalEmitter', emitterId);
 
-export async function getNextFiscalEmitterMinutaNumber(fiscalEmitterId: string): Promise<number> {
-    const emitter = await prisma.fiscalEmitter.update({
-        where: { id: fiscalEmitterId },
-        data: { lastMinutaNumber: { increment: 1 } },
-        select: { lastMinutaNumber: true },
-    });
-    return emitter.lastMinutaNumber;
-}
-
-export async function getNextFiscalEmitterCteNumber(fiscalEmitterId: string): Promise<number> {
-    const emitter = await prisma.fiscalEmitter.update({
-        where: { id: fiscalEmitterId },
-        data: { lastCteNumber: { increment: 1 } },
-        select: { lastCteNumber: true },
-    });
-    return emitter.lastCteNumber;
-}
-
-export async function getNextDceNumber(hubId: string): Promise<number> {
-    const hub = await prisma.hub.update({
-        where: { id: hubId },
-        data: { lastDceNumber: { increment: 1 } },
-        select: { lastDceNumber: true },
-    });
-    return hub.lastDceNumber;
-}
-
-export async function getNextFiscalEmitterDceNumber(fiscalEmitterId: string): Promise<number> {
-    const emitter = await prisma.fiscalEmitter.update({
-        where: { id: fiscalEmitterId },
-        data: { lastDceNumber: { increment: 1 } },
-        select: { lastDceNumber: true },
-    });
-    return emitter.lastDceNumber;
+export async function reserveFreightFiscalNumber(scope: LegacySeriesScope & { model: 'CTE' | 'DCE' }, hubId: string, emitterId: string | null, tx: Prisma.TransactionClient) {
+    const field = scope.model === 'CTE' ? 'lastCteNumber' : 'lastDceNumber';
+    if (emitterId) {
+        await tx.$queryRaw`SELECT id FROM "FiscalEmitter" WHERE id = ${emitterId} FOR UPDATE`;
+        const emitter = await tx.fiscalEmitter.findUniqueOrThrow({
+            where: { id: emitterId }, select: { lastCteNumber: true, lastDceNumber: true, cteSeries: true, environment: true },
+        });
+        if (emitter.cteSeries !== scope.series || emitter.environment !== scope.environment) {
+            throw new AppError('Série ou ambiente do emitente alterados. Atualize o cálculo antes de emitir.', 409);
+        }
+        await assertSeriesFreeFromLegacy(tx, scope, emitter[field] + 1);
+        return (await tx.fiscalEmitter.update({ where: { id: emitterId }, data: { [field]: { increment: 1 } } }))[field];
+    }
+    await tx.$queryRaw`SELECT id FROM "Hub" WHERE id = ${hubId} FOR UPDATE`;
+    const hub = await tx.hub.findUniqueOrThrow({ where: { id: hubId }, select: { lastCteNumber: true, lastDceNumber: true } });
+    await assertSeriesFreeFromLegacy(tx, scope, hub[field] + 1);
+    return (await tx.hub.update({ where: { id: hubId }, data: { [field]: { increment: 1 } } }))[field];
 }
 
 // --- DTOs para Minuta e CT-e ---

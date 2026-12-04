@@ -5,7 +5,7 @@ import { updateHistoryRows } from './bulkHistory.js';
 import { resolveLegacyDocument } from './documents.js';
 import { legacyDate, legacyNumber, loadPromotedOrders } from './historySource.js';
 import { orderCode } from './orderSource.js';
-import { chunk, loadLegacyRows, text } from './source.js';
+import { chunk, loadLegacyRows, movementFrom, text } from './source.js';
 import type { LegacySourceRow, PromotionHandler, PromotionOutcome } from './types.js';
 
 const BATCH_SIZE = 500;
@@ -116,7 +116,7 @@ export const promoteInvoices: PromotionHandler = async (ctx) => {
         const ref = `legado:fatura:${row.legacyKey}`;
         const issuedAt = legacyDate(row.data.dtemis) ?? legacyDate(row.data.emissao);
         if (!issuedAt) { report(row, ref, 'rejected', 'emissão da fatura ausente ou inválida'); return []; }
-        if (issuedAt < ctx.from || issuedAt >= ctx.until) { report(row, ref, 'rejected', 'fatura fora do período'); return []; }
+        if (issuedAt < movementFrom(ctx, 'financeiro_receitas') || issuedAt >= ctx.until) { if (!ctx.incremental) report(row, ref, 'rejected', 'fatura fora do período'); return []; }
         const document = referenceNumber(documentNumber(row.data, 'documento'));
         if (document) titleCounts.set(document, (titleCounts.get(document) ?? 0) + 1);
         return [{ row, ref, issuedAt, document }];

@@ -1,3 +1,5 @@
+/** Faixa própria do TSM para pedidos e minutas (espelha server/src/services/orderNumberFloor.ts). */
+export const TSM_OWN_NUMBER_FLOOR = 1_000_000;
 import type { FiscalEmitter, FiscalEnvironment, FiscalProvider, FiscalTaxRegime, MdfeCargoTotalsSource, Person } from '../../../types/index';
 import { onlyDigits } from '../ui/form';
 
@@ -68,7 +70,7 @@ export const emptyEmitterForm = (): EmitterForm => ({
     lastMdfeNumber: 0,
     confirmProductionNumbering: false,
     lastDceNumber: 0,
-    lastMinutaNumber: 0,
+    lastMinutaNumber: TSM_OWN_NUMBER_FLOOR,
     environment: 'HOMOLOGACAO',
     efreteEnvironment: 'HOMOLOGACAO',
     efreteUser: '',
@@ -115,7 +117,7 @@ export function emitterToForm(e: FiscalEmitter): EmitterForm {
         lastMdfeNumber: e.lastMdfeNumber ?? 0,
         confirmProductionNumbering: false,
         lastDceNumber: e.lastDceNumber ?? 0,
-        lastMinutaNumber: e.lastMinutaNumber ?? 0,
+        lastMinutaNumber: e.lastMinutaNumber ?? TSM_OWN_NUMBER_FLOOR,
         environment: e.environment,
         efreteEnvironment: e.efreteEnvironment ?? 'HOMOLOGACAO',
         efreteUser: e.efreteUser ?? '',

@@ -1,3 +1,4 @@
+import { TSM_OWN_NUMBER_FLOOR, TSM_OWN_NUMBER_FLOOR_MESSAGE } from '../services/orderNumberFloor.js';
 import { randomUUID } from 'node:crypto';
 import { CoverageFeeUnit } from '@prisma/client';
 import { Router, Request, Response, NextFunction } from 'express';
@@ -45,7 +46,7 @@ const hubSchema = z.object({
     // Fiscal / emissao CT-e e Minuta
     rntrc: z.string().optional().nullable(),
     lastCteNumber: z.number().int().min(0).optional(),
-    lastMinutaNumber: z.number().int().min(0).optional(),
+    lastMinutaNumber: z.number().int().min(TSM_OWN_NUMBER_FLOOR, TSM_OWN_NUMBER_FLOOR_MESSAGE).optional(),
     simplesNacional: z.boolean().optional().nullable(),
     cityIbgeCode: z.string().optional().nullable(),
     // Topologia: hub tronco que abastece esta unidade (null = direto do tronco / nenhum)

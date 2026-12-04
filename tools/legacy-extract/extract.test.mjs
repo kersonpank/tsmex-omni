@@ -396,3 +396,86 @@ test('job binário reconhece a página de login e repete a unidade após reentra
   assert.equal(await readFile(path.join(outDir, 'dacte', 'all.pdf'), 'utf8'), '%PDF-1.7');
   assert.deepEqual((await manifestOf(outDir)).map(({ ok }) => ok), [true]);
 });
+
+test('sync refaz a janela de meses, filtra tiers e busca detalhes novos, alterados ou abertos', async (t) => {
+  const outDir = await outputDir(t);
+  const now = new Date('2026-02-07T12:00:00Z');
+  const monthly = { type: 'months', from: '2025-01', to: '2025-12' };
+  const jobs = [
+    { name: 'pedidos', path: '/read-orders', format: 'json', split: monthly, syncMonths: 1, sync: 'hourly', query: { inicio: '{inicio}' } },
+    { name: 'financeiro', path: '/read-invoices', format: 'json', split: monthly, syncMonths: 2, sync: 'hourly', query: { inicio: '{inicio}' } },
+    { name: 'detalhes', path: '/read-detail', format: 'json', sync: 'hourly', query: { id: '{id}' },
+      split: { type: 'ids', fromJob: 'pedidos', idField: 'codigo', refreshWhile: {
+        dateField: 'dtsolic', refreshDays: 7, anyOf: [{ status: '^(?!C$|F$).*$' }],
+      } } },
+    { name: 'cat', path: '/read-cat', format: 'json', sync: 'daily' },
+    { name: 'cadastros', path: '/read-registry', format: 'json', sync: 'daily', paginate: { param: 'page' } },
+    { name: 'disabled', path: '/read-disabled', format: 'json', sync: false },
+  ];
+  const config = { outDir, baseUrl: 'https://fixture.test', delayMs: 0, maxPages: 5, jobs };
+  const requests = [];
+  const orders = [
+    { codigo: '1', dtsolic: '01/02/2026', status: '' },
+    { codigo: '2', dtsolic: '03/02/2026', status: 'F' },
+    { codigo: '3', dtsolic: '04/02/2026', status: 'C' },
+    { codigo: '4', dtsolic: '30/01/2026', status: '' },
+  ];
+  const contextFactory = stubContext((url) => {
+    requests.push(url);
+    if (url.pathname === '/read-orders' && url.searchParams.get('inicio') === '01/02/2026') return JSON.stringify(orders);
+    if (url.pathname === '/read-registry' && url.searchParams.get('page') === '1') return '[{"id":"cad-1"}]';
+    return '[]';
+  });
+  const params = (pathname, field) => requests.filter((url) => url.pathname === pathname).map((url) => url.searchParams.get(field));
+  const stats = {};
+  const hourly = { tier: 'hourly', now, contextFactory, out: quiet, stats };
+  await run(config, hourly);
+  assert.deepEqual(params('/read-orders', 'inicio'), ['01/01/2026', '01/02/2026']);
+  assert.deepEqual(params('/read-invoices', 'inicio'), ['01/12/2025', '01/01/2026', '01/02/2026']);
+  assert.deepEqual(params('/read-detail', 'id'), ['1', '2', '3', '4']);
+  assert.equal(stats.requests, 9);
+  assert.equal(stats.filesChanged, 9);
+  const first = await manifestOf(outDir);
+  assert.ok(first.find((entry) => entry.job === 'detalhes' && entry.id === 'id-2')?.srcHash);
+  assert.ok(!requests.some((url) => /registry|disabled|cat/.test(url.pathname)));
+
+  requests.length = 0;
+  orders[1].status = 'C';
+  orders.push({ codigo: '5', dtsolic: '05/02/2026', status: 'F' });
+  await run(config, hourly);
+  assert.deepEqual(params('/read-detail', 'id'), ['1', '2', '5']);
+  assert.equal(stats.filesChanged, 2); // listagem alterada e detalhe novo
+  const last = (await manifestOf(outDir)).findLast((entry) => entry.job === 'detalhes' && entry.id === 'id-2');
+  assert.notEqual(last.srcHash, first.find((entry) => entry.job === 'detalhes' && entry.id === 'id-2').srcHash);
+  assert.equal(last.changed, false);
+
+  requests.length = 0;
+  await run(config, { ...hourly, tier: 'daily' });
+  assert.deepEqual(requests.map((url) => url.pathname), ['/read-cat', '/read-registry', '/read-registry']);
+});
+
+test('run e sync disputam uma trava e conseguem retomar uma trava de PID morto', async (t) => {
+  const outDir = await outputDir(t);
+  const config = { outDir, baseUrl: 'https://fixture.test', delayMs: 0, jobs: [{ name: 'cat', path: '/read', format: 'json', sync: 'daily' }] };
+  const lockPath = path.join(outDir, 'extract.lock');
+  let release;
+  let entered;
+  const started = new Promise((resolve) => { entered = resolve; });
+  const barrier = new Promise((resolve) => { release = resolve; });
+  const first = run(config, { out: quiet, contextFactory: async () => {
+    entered();
+    await barrier;
+    return stubContext(() => '[]')();
+  } });
+  await started;
+  try {
+    assert.equal(JSON.parse(await readFile(lockPath, 'utf8')).pid, process.pid);
+    await assert.rejects(run(config, { tier: 'daily', out: quiet }), /ocupado/i);
+  } finally {
+    release();
+    await first;
+  }
+  await writeFile(lockPath, JSON.stringify({ pid: 2147483647, startedAt: new Date().toISOString() }));
+  await run(config, { tier: 'daily', out: quiet, contextFactory: stubContext(() => '[]') });
+  await assert.rejects(readFile(lockPath), { code: 'ENOENT' });
+});

@@ -1,6 +1,7 @@
 import prisma from '../../../lib/prisma.js';
+import { legacyDate } from './historySource.js';
 import { contactsFromFields, resolveLegacyDocument, type ContactCandidate } from './documents.js';
-import { chunk, forEachLegacyBatch, text } from './source.js';
+import { chunk, forEachLegacyBatch, movementFrom, text } from './source.js';
 import type { PromotionContext, PromotionHandler, PromotionOutcome } from './types.js';
 
 /**
@@ -74,6 +75,8 @@ export const promoteQuoteContacts: PromotionHandler = async (ctx) => {
     const invalid: PromotionOutcome[] = [];
     await forEachLegacyBatch('cotacoes', 2000, async (rows) => {
         for (const r of rows) {
+            const date = legacyDate(r.data.data) ?? legacyDate(r.data.dtcota);
+            if (ctx.incremental && (!date || date < movementFrom(ctx, 'cotacoes') || date >= ctx.until)) continue;
             const doc = resolveLegacyDocument(r.data.cliente);
             const contacts = contactsFromFields(r.data.contato, r.data.email, r.data.fone, 'Contato da cotação');
             if (!contacts.length) { withoutContact++; continue; }
@@ -107,6 +110,6 @@ export const promoteSellerEmails: PromotionHandler = async (ctx) => {
             byDoc.set(doc.document, [...(byDoc.get(doc.document) ?? []), ...contacts]);
             legacyKeys.set(doc.document, r.legacyKey);
         }
-    });
+    }, ctx.incremental?.changedSince);
     return [...outcomes, ...(await saveContacts(ctx, 'vendedores', byDoc, 'Vendedor (legado)', legacyKeys))];
 };

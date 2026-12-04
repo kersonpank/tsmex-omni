@@ -48,7 +48,7 @@ export async function loadPromotedOrders(ctx: PromotionContext, codes?: string[]
             where: {
                 sourceType: 'LEGACY',
                 externalReference: group ? { in: group.map((code) => `${LEGACY_ORDER_PREFIX}${code}`) } : { startsWith: LEGACY_ORDER_PREFIX },
-                createdAt: { gte: ctx.from, lt: ctx.until },
+                ...(ctx.incremental ? {} : { createdAt: { gte: ctx.from, lt: ctx.until } }),
                 order: { isNot: null },
             },
             select: { id: true, externalReference: true, order: { select: { id: true } }, client: { select: { accountId: true } } },

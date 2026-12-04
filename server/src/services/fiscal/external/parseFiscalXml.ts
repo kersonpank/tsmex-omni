@@ -51,6 +51,16 @@ const parser = new XMLParser({
     trimValues: true,
 });
 
+/** Chaves dos documentos de carga no XML de MDF-e já validado pelo arquivo fiscal. */
+export function mdfeCargoAccessKeys(xml: string): string[] {
+    const list = <T>(value: T | T[] | undefined): T[] => Array.isArray(value) ? value : value === undefined ? [] : [value];
+    type Unloading = { infCTe?: { chCTe?: string } | { chCTe?: string }[]; infNFe?: { chNFe?: string } | { chNFe?: string }[] };
+    const parsed = parser.parse(xml) as { mdfeProc?: { MDFe?: { infMDFe?: { infDoc?: { infMunDescarga?: Unloading | Unloading[] } } } } };
+    return list(parsed.mdfeProc?.MDFe?.infMDFe?.infDoc?.infMunDescarga).flatMap((group) => [
+        ...list(group.infCTe).map((item) => item.chCTe), ...list(group.infNFe).map((item) => item.chNFe),
+    ].filter((key): key is string => typeof key === 'string' && /^\d{44}$/.test(key)));
+}
+
 const digits = (v: unknown): string => String(v ?? '').replace(/\D/g, '');
 const text = (v: unknown): string | null => {
     if (v === undefined || v === null) return null;

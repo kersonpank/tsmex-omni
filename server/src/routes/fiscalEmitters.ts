@@ -1,3 +1,4 @@
+import { TSM_OWN_NUMBER_FLOOR, TSM_OWN_NUMBER_FLOOR_MESSAGE } from '../services/orderNumberFloor.js';
 import { sealSecret } from '../lib/secretBox.js';
 import { getEfreteIntegratorConfig, normalizeEfreteEnvironment, resolveMatrizCnpj } from '../services/efrete/efreteConfig.js';
 import { integratorPersonReady } from '../services/efrete/ensureEfreteIntegratorPerson.js';
@@ -96,7 +97,7 @@ const fiscalEmitterShape = z.object({
     mdfeSeries: z.number().int().positive().optional(),
     lastMdfeNumber: z.number().int().min(0).optional(),
     lastDceNumber: z.number().int().min(0).optional(),
-    lastMinutaNumber: z.number().int().min(0).optional(),
+    lastMinutaNumber: z.number().int().min(TSM_OWN_NUMBER_FLOOR, TSM_OWN_NUMBER_FLOOR_MESSAGE).optional(),
     /** Ambiente ACBr para CT-e/MDF-e. */
     environment: z.enum(['HOMOLOGACAO', 'PRODUCAO']).optional(),
     /** Virada para PRODUCAO: a torre confirma que conferiu série e último número (não é gravado). */
