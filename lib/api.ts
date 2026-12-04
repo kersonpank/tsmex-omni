@@ -1476,7 +1476,7 @@ export const externalFiscalApi = {
         );
         return response.data;
     },
-    list: async (params: { q?: string; model?: 'CTE' | 'MDFE'; emitterCnpj?: string; legacyRef?: string; page?: number; pageSize?: number }) => {
+    list: async (params: { q?: string; model?: 'CTE' | 'MDFE'; emitterCnpj?: string; legacyRef?: string; from?: string; to?: string; page?: number; pageSize?: number }) => {
         const response = await api.get<ApiResponse<ExternalFiscalDocumentRow[]> & { total: number; page: number; pageSize: number }>('/fiscal/external-documents', { params });
         return response.data;
     },
@@ -1546,6 +1546,50 @@ export interface LegacyFileRow {
     updatedAt: string;
 }
 
+export type LegacyDossierKind = 'pedido' | 'viagem' | 'cte';
+
+export interface LegacyRecordLite {
+    id: string;
+    entity: string;
+    legacyKey: string;
+    data: Record<string, unknown>;
+    updatedAt: string;
+}
+
+export interface LegacyFileLite {
+    id: string;
+    entity: string;
+    legacyKey: string;
+    ref: string | null;
+    kind: string;
+    fileName: string;
+    mimeType: string;
+    size: number;
+}
+
+export interface LegacyFiscalLink {
+    ref: string;
+    accessKey: string | null;
+    model: string | null;
+    number: string | null;
+    status: string | null;
+    issuedAt: string | null;
+    hasPdf: boolean;
+    pdfFileId: string | null;
+    /** CT-e da série MIN do Lonngren = Minuta: documento interno, sem XML fiscal. */
+    minuta: boolean;
+}
+
+export interface LegacyDossier {
+    kind: LegacyDossierKind;
+    key: string;
+    base: LegacyRecordLite | null;
+    sections: Array<{ entity: string; records: LegacyRecordLite[] }>;
+    fiscal: LegacyFiscalLink[];
+    files: LegacyFileLite[];
+    links: Array<{ kind: LegacyDossierKind; key: string; label: string }>;
+}
+
 /** Histórico do sistema legado guardado no TSM (tudo que foi exportado de lá). */
 export const legacyArchiveApi = {
     summary: async () => {
@@ -1562,6 +1606,16 @@ export const legacyArchiveApi = {
     },
     fileUrl: async (id: string) => {
         const response = await api.get<ApiResponse<LegacyFileDownload>>(`/legacy-archive/files/${encodeURIComponent(id)}/download`);
+        return response.data;
+    },
+    /** Tudo que o legado guardou sobre um pedido, viagem ou CT-e, já ligado. */
+    dossier: async (kind: LegacyDossierKind, key: string) => {
+        const response = await api.get<ApiResponse<LegacyDossier>>(`/legacy-archive/dossier/${kind}/${encodeURIComponent(key)}`);
+        return response.data;
+    },
+    /** Quantos registros de cada tipo citam o texto ou documento. */
+    facets: async (q: string) => {
+        const response = await api.get<ApiResponse<Array<{ entity: string; count: number }>>>('/legacy-archive/facets', { params: { q } });
         return response.data;
     },
     importFile: async (body: { entity: string; content: string; fileName?: string; keyColumn?: string }) => {
