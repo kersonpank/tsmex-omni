@@ -3,6 +3,7 @@ import { after, before, describe, it } from 'node:test';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../../lib/prisma.js';
 import { listInvoiceableOrders, summarizeUnbilledFreight } from '../../billing/invoiceableOrders.js';
+import { legacyArchiveTestLock } from '../legacyArchiveTestLock.js';
 import { cnpjFrom, cpfFrom } from './promotion.testkit.js';
 import { promoteLegacyArchive } from './run.js';
 
@@ -69,7 +70,9 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
     let hadSequence = false;
     let seeded = false;
 
+    const lock = legacyArchiveTestLock();
     before(async () => {
+        await lock.acquire();
         const entities = [...new Set(source.map(([entity]) => entity))];
         assert.equal(await prisma.legacyRecord.count({ where: { entity: { in: entities }, legacyKey: { not: { startsWith: 'tst-prc-' } } } }), 0, 'Use um banco de teste sem arquivo legado.');
         assert.equal(await prisma.demand.count({ where: { orderNumber: { in: codes.map(Number) } } }), 0);
@@ -106,6 +109,8 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
         if (hadSequence) await prisma.orderSequenceConfig.update({ where: { id: 'global' }, data: { lastNumber: sequenceBefore } });
         else await prisma.orderSequenceConfig.deleteMany({ where: { id: 'global' } });
     });
+    // Registrado depois da limpeza: o node:test roda os `after` na ordem em que foram declarados.
+    after(() => lock.release());
 
     it('simula todas as dependências, sem gravar nem reservar numeração', async () => {
         const { outcomes } = await promoteLegacyArchive({ ...opts, dryRun: true });

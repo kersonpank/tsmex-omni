@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import prisma from '../../lib/prisma.js';
 import { legacyIdFromFileName } from './fileName.js';
+import { legacyArchiveTestLock } from './legacyArchiveTestLock.js';
 import { archiveLegacyRows, detectKeyColumn, legacyArchiveSummary, parseLegacyExport, searchLegacyArchive } from './legacyArchive.js';
 
 const detail = { Numero: '142', totregs: 2, notas: [{ totregs: 1 }, { Chave: '123' }], ctes: [{ numero: 8 }], manifestos: [] };
@@ -13,8 +14,9 @@ it('lê o objeto inteiro do detalhe como uma linha com suas coleções', () => {
 
 describe('arquivo do legado', () => {
     const clean = () => prisma.legacyRecord.deleteMany({ where: { entity: { in: ['pedidos_teste', 'titulos_teste', 'detalhe_objeto_inteiro'] } } });
-    before(clean);
-    after(clean);
+    const lock = legacyArchiveTestLock();
+    before(async () => { await lock.acquire(); await clean(); });
+    after(async () => { try { await clean(); } finally { await lock.release(); } });
 
     it('lê CSV, JSON com coleção e JSON Lines', () => {
         assert.equal(parseLegacyExport('Número;Remetente\n10;ACME\n').length, 1);

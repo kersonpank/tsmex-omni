@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../../lib/prisma.js';
+import { legacyArchiveTestLock } from '../legacyArchiveTestLock.js';
 import { cnpjFrom, cpfFrom } from './promotion.testkit.js';
 import { promoteLegacyArchive } from './run.js';
 
@@ -58,14 +59,16 @@ const counts = (outcomes: Awaited<ReturnType<typeof promoteLegacyArchive>>['outc
 };
 
 describe('promoção do arquivo do legado', () => {
+    const lock = legacyArchiveTestLock();
     before(async () => {
+        await lock.acquire();
         // Só roda em banco sem arquivo real do legado: a promoção lê a listagem inteira.
         const real = await prisma.legacyRecord.count({ where: { NOT: { legacyKey: { startsWith: 'tst-' } }, entity: { in: [...new Set(seed.map((s) => s[0]))] } } });
         assert.equal(real, 0, 'banco de teste com arquivo real do legado: use um banco vazio');
         await cleanup();
         await prisma.legacyRecord.createMany({ data: seed.map(([entity, legacyKey, data]) => ({ entity, legacyKey, data: data as Prisma.InputJsonValue, rowHash: legacyKey, searchText: '' })) });
     });
-    after(cleanup);
+    after(async () => { try { await cleanup(); } finally { await lock.release(); } });
 
     it('dry-run: relatório completo, nada gravado, e as etapas enxergam o que as anteriores criariam', async () => {
         const { outcomes, skipped } = await promoteLegacyArchive({ dryRun: true });

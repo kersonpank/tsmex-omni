@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomInt, randomUUID } from 'node:crypto';
-import { after, describe, it } from 'node:test';
+import { after, before, describe, it } from 'node:test';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../lib/prisma.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { archiveLegacyRows, searchLegacyArchive } from './legacyArchive.js';
+import { legacyArchiveTestLock } from './legacyArchiveTestLock.js';
 import { buildLegacyDossier, legacyFacets } from './legacyDossier.js';
 import { legacyFileMetadata } from './legacyFiles.js';
 
@@ -38,12 +39,18 @@ function createFiscalDocument(legacyRef: string, model: 'CTE' | 'MDFE') {
 }
 
 describe('dossiê do legado', { skip: !process.env.DATABASE_URL && 'DATABASE_URL ausente' }, () => {
+    const lock = legacyArchiveTestLock();
+    before(() => lock.acquire());
     after(async () => {
-        await prisma.$transaction([
-            prisma.legacyRecord.deleteMany({ where: { sourceFile: fixture } }),
-            prisma.legacyFile.deleteMany({ where: { entity: fixture } }),
-            prisma.externalFiscalDocument.deleteMany({ where: { sourceNote: fixture } }),
-        ]);
+        try {
+            await prisma.$transaction([
+                prisma.legacyRecord.deleteMany({ where: { sourceFile: fixture } }),
+                prisma.legacyFile.deleteMany({ where: { entity: fixture } }),
+                prisma.externalFiscalDocument.deleteMany({ where: { sourceNote: fixture } }),
+            ]);
+        } finally {
+            await lock.release();
+        }
     });
 
     it('reúne detalhes, notas, CT-e com e sem XML e comprovante do pedido', async () => {
