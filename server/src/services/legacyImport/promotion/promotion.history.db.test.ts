@@ -53,7 +53,9 @@ const source: FixtureRow[] = [
         { manifid: 'prc-mdfe2', chave: cancelledMdfeKey, status: 'CANCELADO' },
     ] }],
     ['financeiro_receitas', 'prc-paid', { ...title, codigo: 'prc-paid', documento: 'PRC-1', pago: '150,25', dtpago: '2026-01-28' }],
-    ['financeiro_receitas', 'prc-pending', { ...title, codigo: 'prc-pending', documento: 'PRC-2', pessoa: '', historico: 'CTRC(s):MIN-123, GRU-456' }],
+    // `pago` repete o valor no Lonngren mesmo sem baixa: só a data de pagamento marca PAID.
+    ['financeiro_receitas', 'prc-pending', { ...title, codigo: 'prc-pending', documento: 'PRC-2', pessoa: '', historico: 'CTRC(s):MIN-123, GRU-456', dtvencto: '2026-12-20', pago: '150,25', pagamento: '0000-00-00' }],
+    ['financeiro_receitas', 'prc-overdue', { ...title, codigo: 'prc-overdue', documento: 'PRC-4', historico: 'CTRC(s):MIN-123', pago: '150,25', pagamento: '0000-00-00' }],
     ['financeiro_receitas', 'prc-cancelled', { ...title, codigo: 'prc-cancelled', documento: 'PRC-3', historico: 'CTRC(s):MIN-123', status: 'C', pago: '150.25' }],
 ];
 
@@ -114,7 +116,7 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
 
     it('simula todas as dependências, sem gravar nem reservar numeração', async () => {
         const { outcomes } = await promoteLegacyArchive({ ...opts, dryRun: true });
-        for (const [entity, count] of [['clientes_tsm', 1], ['pedidos', 4], ['ctes', 4], ['viagens', 1], ['faturas', 3]] as const) {
+        for (const [entity, count] of [['clientes_tsm', 1], ['pedidos', 4], ['ctes', 4], ['viagens', 1], ['faturas', 4]] as const) {
             assert.equal(outcomes.filter((row) => row.entity === entity && row.result === 'created').length, count, JSON.stringify(outcomes));
         }
         assert.equal(await prisma.user.count({ where: { person: { document: payer } } }), 0);
@@ -170,7 +172,7 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
 
         const invoices = await prisma.invoice.findMany({ where: { legacyRef: { startsWith: 'legado:fatura:prc-' } }, include: { items: true, receipts: true }, orderBy: { invoiceNumber: 'asc' } });
         assert.deepEqual(invoices.map((inv) => [inv.invoiceNumber, inv.status, inv.items.length, inv.receipts.length]), [
-            ['LEG-PRC-1', 'PAID', 2, 0], ['LEG-PRC-2', 'PENDING', 2, 0], ['LEG-PRC-3', 'CANCELLED', 1, 0],
+            ['LEG-PRC-1', 'PAID', 2, 0], ['LEG-PRC-2', 'PENDING', 2, 0], ['LEG-PRC-3', 'CANCELLED', 1, 0], ['LEG-PRC-4', 'OVERDUE', 1, 0],
         ]);
         assert.equal(invoices[0].total.toFixed(2), '150.25');
         assert.equal(invoices[0].paidAt?.toISOString().slice(0, 10), '2026-01-28');
