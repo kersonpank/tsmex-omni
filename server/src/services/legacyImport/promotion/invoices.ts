@@ -155,20 +155,23 @@ export const promoteInvoices: PromotionHandler = async (ctx) => {
             report(row, ref, 'rejected', 'valor da fatura ou dos itens inválido');
             continue;
         }
+        // No Lonngren `pago` repete o valor do título mesmo em aberto ou cancelado: só a data de pagamento prova a baixa.
         const settlementDate = legacyDate(data.dtpago) ?? legacyDate(data.pagamento);
-        const status: InvoiceStatus = text(data, 'status').toUpperCase() === 'C' ? 'CANCELLED'
-            : settlementDate || (legacyNumber(data.pago) ?? 0) > 0 ? 'PAID' : 'PENDING';
+        const dueDate = legacyDate(data.dtvencto) ?? legacyDate(data.vencimento);
+        const cancelled = text(data, 'status').toUpperCase() === 'C' || Boolean(legacyDate(data.cancelado));
+        const status: InvoiceStatus = cancelled ? 'CANCELLED'
+            : settlementDate ? 'PAID'
+                : dueDate && dueDate < ctx.now ? 'OVERDUE' : 'PENDING';
         const numberOptions = [...new Set([documentNumber(data, 'documento'), text(data, 'codigo') || row.legacyKey].filter(Boolean))].map((value) => `LEG-${value}`);
         const warnings = [
             missingOrders.size ? `${missingOrders.size} pedido(s) sem vínculo no recorte` : '',
             missingAmounts ? `${missingAmounts} documento(s) sem valor de frete válido` : '',
-            status === 'PAID' && !settlementDate ? 'título pago sem data de pagamento válida' : '',
         ].filter(Boolean);
         titles.push({
             row, legacyRef: ref, numberOptions,
             invoice: {
                 accountId, subtotal: total, total, status, issuedAt, createdAt: issuedAt,
-                dueDate: legacyDate(data.dtvencto) ?? legacyDate(data.vencimento),
+                dueDate,
                 paidAt: status === 'PAID' ? settlementDate : null,
                 notes: history || null,
             },
