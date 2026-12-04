@@ -426,6 +426,32 @@ describe('freightCalculations routes (preflight + emit-cte)', () => {
         assert.equal(calcById.get(calcPendingId)?.status, 'DRAFT');
     });
 
+    it('POST /emit-cte e /emit-minuta: tomador com situação de crédito que não libera recebe 422 antes de qualquer envio', async () => {
+        const termsFindUnique = prisma.customerTerms.findUnique;
+        const jobCreate = prisma.cteEmissionJob.create;
+        let jobs = 0;
+        (mockOrder as Record<string, unknown>).remetentePersonId = 'pessoa-tomadora';
+        prisma.customerTerms.findUnique = (async ({ where }: { where: { personId: string } }) => where.personId === 'pessoa-tomadora'
+            ? { creditStatus: 'DEBTOR', creditStatusReason: 'títulos vencidos', person: { legalName: 'Remetente SA' } }
+            : null) as unknown as typeof prisma.customerTerms.findUnique;
+        prisma.cteEmissionJob.create = (async () => { jobs++; throw new Error('não deveria criar job'); }) as unknown as typeof prisma.cteEmissionJob.create;
+        try {
+            for (const path of ['emit-cte', 'emit-minuta']) {
+                const response = await httpJson<{ success: boolean; error: string }>(
+                    baseUrl, `/api/orders/${orderId}/freight-calculations/${calcValidId}/${path}`, token, { method: 'POST', body: '{}' },
+                );
+                assert.equal(response.status, 422, path);
+                assert.match(response.body.error, /Remetente SA.*"Devedor".*Motivo: títulos vencidos/);
+            }
+            assert.equal(jobs, 0);
+            assert.equal(calcById.get(calcValidId)?.status, 'DRAFT');
+        } finally {
+            delete (mockOrder as Record<string, unknown>).remetentePersonId;
+            prisma.customerTerms.findUnique = termsFindUnique;
+            prisma.cteEmissionJob.create = jobCreate;
+        }
+    });
+
     it('POST /emit-cte bloqueia reconciliação antiga sem providerDocId e sem prova de guarda/worker', async () => {
         const response = await httpJson<{ success: boolean; error: string; preflight?: { ok: boolean } }>(
             baseUrl,

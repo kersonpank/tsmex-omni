@@ -388,14 +388,17 @@ export interface Seller {
     active: boolean;
 }
 
+export type CustomerCreditStatus = 'OK' | 'PROTECTED' | 'BLOCKED' | 'DEBTOR' | 'INACTIVE' | 'REFUSED';
+
 export interface CustomerTerms {
     seller?: (Seller & { person: { legalName: string } }) | null;
     sellerCommissionPercent?: string | null;
     paymentTermCode?: string | null;
     paymentTermLabel?: string | null;
     creditLimit?: string | null;
-    creditStatus: 'OK' | 'BLOCKED' | 'DEBTOR' | 'INACTIVE' | 'PROTECTED';
+    creditStatus: CustomerCreditStatus;
     creditStatusSince?: string | null;
+    creditStatusReason?: string | null;
     activity?: 'COMMERCE' | 'INDUSTRY' | 'NON_TAXPAYER' | 'RURAL_PRODUCER' | 'CARRIER' | 'ENERGY_DISTRIBUTOR' | 'TELECOM_PROVIDER' | null;
     taxRegime?: string | null;
     icmsTaxpayer?: boolean | null;

@@ -6,7 +6,7 @@ import { cnpjFrom, cpfFrom } from './promotion.testkit.js';
 
 describe('adaptadores de detalhe do Lonngren', () => {
     it('mapeia situação, atividade pelo catálogo e pagamento com fallback para a descrição', () => {
-        assert.deepEqual(['0', '1', '2', '4', '5', '3', ''].map((code) => creditStatus(code)), ['BLOCKED', 'OK', 'INACTIVE', 'DEBTOR', 'PROTECTED', undefined, undefined]);
+        assert.deepEqual(['0', '1', '2', '4', '5', '3', '9', ''].map((code) => creditStatus(code)), ['BLOCKED', 'OK', 'INACTIVE', 'DEBTOR', 'PROTECTED', 'REFUSED', undefined, undefined]);
         assert.equal(creditStatus('14', new Map([['14', 'Protegido']])), 'PROTECTED');
         const activity = new Map([
             ['1', 'COMÉRCIO'], ['2', 'INDÚSTRIA'], ['3', 'PESSOA FÍSICA / NÃO CONTRIBUINTE'],

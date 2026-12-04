@@ -73,6 +73,8 @@ import type {
     FreightQueueItem,
     FreightBreakdownValues,
     FreightDocType,
+    CustomerCreditStatus,
+    CustomerTerms,
 } from '../types/index';
 
 // URL relativa: em dev o Vite faz proxy de `/api` → backend (vite.config); em produção o nginx repassa `/api`.
@@ -1386,6 +1388,12 @@ export const personsApi = {
 
     createContact: async (personId: string, data: { name: string; phone?: string; email?: string; role?: string; relation?: string }) => {
         const response = await api.post<ApiResponse<PersonContact>>(`/persons/${personId}/contacts`, data);
+        return response.data;
+    },
+
+    /** Situação de crédito do cliente: BLOQUEADO, DEVEDOR, INATIVO e RECUSADO travam CT-e/minuta/DC-e do tomador. */
+    setCreditStatus: async (personId: string, data: { status: CustomerCreditStatus; reason?: string }) => {
+        const response = await api.patch<ApiResponse<CustomerTerms>>(`/persons/${personId}/credit-status`, data);
         return response.data;
     },
 };

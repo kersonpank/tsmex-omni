@@ -43,8 +43,8 @@ export function registryDate(raw: unknown): Date | undefined {
 }
 
 const statuses: Readonly<Record<string, CustomerCreditStatus>> = {
-    '0': 'BLOCKED', '1': 'OK', '2': 'INACTIVE', '4': 'DEBTOR', '5': 'PROTECTED',
-    BLOQUEADO: 'BLOCKED', OK: 'OK', INATIVO: 'INACTIVE', DEVEDOR: 'DEBTOR', PROTEGIDO: 'PROTECTED',
+    '0': 'BLOCKED', '1': 'OK', '2': 'INACTIVE', '3': 'REFUSED', '4': 'DEBTOR', '5': 'PROTECTED',
+    BLOQUEADO: 'BLOCKED', OK: 'OK', INATIVO: 'INACTIVE', RECUSADO: 'REFUSED', DEVEDOR: 'DEBTOR', PROTEGIDO: 'PROTECTED',
 };
 
 export function creditStatus(raw: unknown, catalog?: ReadonlyMap<string, string>): CustomerCreditStatus | undefined {
