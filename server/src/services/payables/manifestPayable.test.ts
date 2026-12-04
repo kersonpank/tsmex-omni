@@ -81,7 +81,10 @@ describe('generatePendingManifestPayables', () => {
         const db: any = {
             ...payableDb.db,
             manifest: {
-                findMany: async (args: any) => { findArgs = args; return manifests; },
+                findMany: async (args: any) => {
+                    findArgs = args;
+                    return args.where.legacyRef === null ? manifests.filter((manifest) => manifest.legacyRef == null) : manifests;
+                },
                 findUnique: async ({ where }: any) => manifests.find((m) => m.id === where.id)?.row ?? null,
             },
         };
@@ -99,6 +102,17 @@ describe('generatePendingManifestPayables', () => {
         assert.equal(created[0].dueDate.toISOString(), '2026-11-18T12:00:00.000Z');
         assert.equal(args().where.status, 'COMPLETED');
         assert.deepEqual(args().where.payables, { none: { sourceType: 'MANIFEST' } });
+    });
+
+    it('ignora viagem do legado mesmo com conclusão recente, transportador e Carta Frete', async () => {
+        const row = manifestRow();
+        const { db, created, args } = sweepDb([{ id: 'hist', legacyRef: 'legado:viagem:14410', freightAgreement: row.freightAgreement, row }]);
+        const alerts: unknown[] = [];
+        const result = await generatePendingManifestPayables({ db, now, alert: async (alert) => { alerts.push(alert); } });
+        assert.equal(args().where.legacyRef, null);
+        assert.deepEqual(result, { created: 0, alerted: 0 });
+        assert.equal(created.length, 0);
+        assert.equal(alerts.length, 0);
     });
 
     it('viagem com transportador mas sem Carta Frete vira SystemAlert (e não cria título)', async () => {

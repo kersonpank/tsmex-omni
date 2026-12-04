@@ -10,6 +10,7 @@ type Db = Prisma.TransactionClient | typeof prisma;
 /** Pedido com frete oficial (CT-e/DC-e autorizado ou minuta emitida) e sem fatura ativa. */
 export const UNBILLED_ORDER_WHERE: Prisma.OrderWhereInput = {
     status: { not: 'CANCELLED' },
+    OR: [{ intakeMode: null }, { intakeMode: { not: 'LEGADO' } }, { legadoPendenteFaturar: true }],
     invoices: { none: { status: { not: 'CANCELLED' } } },
     invoiceItems: { none: { invoice: { status: { not: 'CANCELLED' } } } },
     freightCalculations: { some: { status: { in: EMITTED_STATUSES }, freightTotal: { gt: 0 } } },

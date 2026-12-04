@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import type { Client, Person, Prisma } from '@prisma/client';
+import { Prisma, type Client, type Person } from '@prisma/client';
 import { AppError } from '../../middleware/errorHandler.js';
 import { findOrCreateConcluirCadastroColumn } from './concluirCadastroColumn.js';
 
@@ -26,6 +26,20 @@ export interface ProvisionedClient {
     created: boolean;
     /** Cartão criado para o Comercial (só quando a conta nasceu agora e `followUp`). */
     opportunityId: string | null;
+}
+
+type ClientPerson = Pick<Person, 'id' | 'legalName' | 'tradeName' | 'document'>;
+
+function clientUserData(personId: string, accountId: string, user: ProvisionClientOptions['user']): Prisma.UserCreateManyInput {
+    return { email: user.email, password: user.passwordHash, roles: ['CLIENT'], active: user.active, accountId, personId };
+}
+
+function clientData(person: ClientPerson, userId: string, accountId: string, companyId: string, contact: ProvisionClientOptions['contact']): Prisma.ClientCreateManyInput {
+    return {
+        userId, accountId, accountCompanyId: companyId, personId: person.id,
+        companyName: person.legalName, tradeName: person.tradeName, document: person.document,
+        contactName: contact.name, phone: contact.phone,
+    };
 }
 
 /**
@@ -83,30 +97,9 @@ export async function provisionClientAccount(
 
     const existingUser = await tx.user.findUnique({ where: { email: opts.user.email } });
     const user = existingUser
-        ?? (await tx.user.create({
-            data: {
-                email: opts.user.email,
-                password: opts.user.passwordHash,
-                roles: ['CLIENT'],
-                active: opts.user.active,
-                accountId,
-                personId: person.id,
-            },
-        }));
+        ?? (await tx.user.create({ data: clientUserData(person.id, accountId, opts.user) }));
 
-    const client = await tx.client.create({
-        data: {
-            userId: user.id,
-            personId: person.id,
-            accountId,
-            accountCompanyId: companyId,
-            companyName: person.legalName,
-            tradeName: person.tradeName ?? undefined,
-            document: person.document,
-            contactName: opts.contact.name,
-            phone: opts.contact.phone,
-        },
-    });
+    const client = await tx.client.create({ data: clientData(person, user.id, accountId, companyId, opts.contact) });
 
     let opportunityId: string | null = null;
     if (opts.followUp && accountCreated) {
@@ -137,6 +130,53 @@ export function placeholderEmailFor(personId: string): string {
 /** Hash de um segredo aleatório que ninguém conhece: a credencial existe só para satisfazer o schema. */
 export async function unusablePasswordHash(): Promise<string> {
     return bcrypt.hash(crypto.randomBytes(32).toString('hex'), 10);
+}
+
+export interface ExistingAccountClientTarget {
+    person: ClientPerson;
+    accountId: string;
+    companyId: string;
+}
+
+/** Provisionamento em lote para contas já cadastradas, com as mesmas credenciais inativas do reparo de faturamento. */
+export async function provisionExistingAccountClients(tx: Db, targets: ExistingAccountClientTarget[], passwordHash: string): Promise<Map<string, Client>> {
+    if (!targets.length) return new Map();
+    const personIds = targets.map(({ person }) => person.id);
+    await tx.$queryRaw`
+        SELECT pg_advisory_xact_lock(hashtext(id))::text AS "locked"
+        FROM (SELECT DISTINCT unnest(ARRAY[${Prisma.join(personIds)}]::text[]) AS id ORDER BY id) AS people
+    `;
+
+    const documents = targets.map(({ person }) => person.document);
+    const byDocument = new Map((await tx.client.findMany({ where: { document: { in: documents } } })).map((client) => [client.document, client]));
+    const missing = targets.filter(({ person }) => !byDocument.has(person.document));
+    const repair = targets.filter(({ person }) => byDocument.get(person.document)?.accountId === null);
+    if (repair.length) {
+        await tx.$executeRaw`
+            UPDATE "Client" AS c
+            SET "accountId" = v.account_id, "accountCompanyId" = v.company_id, "updatedAt" = CURRENT_TIMESTAMP
+            FROM (VALUES ${Prisma.join(repair.map(({ person, accountId, companyId }) => Prisma.sql`(${person.document}, ${accountId}, ${companyId})`))})
+                AS v(document, account_id, company_id)
+            WHERE c.document = v.document AND c."accountId" IS NULL
+        `;
+    }
+    if (missing.length) {
+        const users = missing.map(({ person, accountId }) => clientUserData(person.id, accountId, {
+            email: placeholderEmailFor(person.id), passwordHash, active: false,
+        }));
+        await tx.user.createMany({ data: users, skipDuplicates: true });
+        const byEmail = new Map((await tx.user.findMany({ where: { email: { in: users.map(({ email }) => email) } } })).map((user) => [user.email, user]));
+        const data = missing.flatMap(({ person, accountId, companyId }) => {
+            const user = byEmail.get(placeholderEmailFor(person.id));
+            return user && user.accountId === accountId && user.personId === person.id && user.roles.includes('CLIENT') && !user.active
+                ? [clientData(person, user.id, accountId, companyId, PLACEHOLDER_CONTACT)]
+                : [];
+        });
+        if (data.length) await tx.client.createMany({ data, skipDuplicates: true });
+    }
+
+    const clients = await tx.client.findMany({ where: { document: { in: documents }, accountId: { in: targets.map(({ accountId }) => accountId) } } });
+    return new Map(clients.flatMap((client) => client.accountId ? [[client.accountId, client]] : []));
 }
 
 /**

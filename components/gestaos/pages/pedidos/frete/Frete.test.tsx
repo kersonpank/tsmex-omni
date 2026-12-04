@@ -2,13 +2,13 @@ import React from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CTE_CFOP_SELECT_OPTIONS } from '../../../../../lib/cteTaxCatalog';
 import { api } from '../../../../../lib/api';
 import { useAuthStore } from '../../../../../store/authStore';
 import { clearResources } from '../../../lib/resource';
 import { FreightQueuePanel } from './FreightQueuePanel';
-import { FreightSection } from './FreightSection';
+import { FreightSection, LegacyFreightSection } from './FreightSection';
 
 /** Documento do frete ao vivo: só o transporte do axios é simulado; confere ordem e corpo de cada escrita fiscal. */
 
@@ -17,6 +17,7 @@ type Call = { method: string; url: string; data: any };
 let calls: Call[] = [];
 let suggestion: Record<string, unknown>;
 let queue: unknown[] = [];
+let legacyCalcs: unknown[] = [];
 let volumeM3 = 0.8;
 let gate: Promise<void> | null = null;
 
@@ -52,6 +53,7 @@ describe('documento do frete na Gestão V2', () => {
     beforeEach(() => {
         calls = [];
         queue = [];
+        legacyCalcs = [];
         volumeM3 = 0.8;
         gate = null;
         suggestion = baseSuggestion();
@@ -65,6 +67,8 @@ describe('documento do frete na Gestão V2', () => {
             let body: unknown = ok(null);
             if (url.endsWith('/emit-cte') && gate) await gate;
             if (url === '/orders/ord-1/freight-calculations/suggestion') body = ok(suggestion);
+            else if (url === '/orders/ord-legacy/freight-calculations') body = ok(legacyCalcs);
+            else if (url.endsWith('/pdf') || url.endsWith('/download')) body = ok({ downloadUrl: 'https://signed.invalid/prc.pdf' });
             else if (url === '/orders/ord-1/fiscal-doc-suggestion') body = ok({ suggested: 'CTE', reason: '', allowedFreightDocType: 'CTE', hasNfeKey: true, hasCollectionDeclaration: false });
             else if (url === '/orders/ord-1/packages') body = ok({ packages: [], volumeM3 });
             else if (url === '/orders/ord-1/freight-calculations/prepare') body = ok({ calc: { id: 'calc-1', documentType: data.documentType, status: 'CTE_READY' }, preflight: { ok: true, issues: [], missingFields: [] }, alreadyActive: false });
@@ -93,6 +97,32 @@ describe('documento do frete na Gestão V2', () => {
             </MemoryRouter>,
         );
     const writes = () => calls.filter((c) => c.method !== 'get').map((c) => `${c.method} ${c.url.replace('/orders/ord-1/freight-calculations', '')}`);
+
+    it('abre PDF do CT-e e da minuta históricos por suas rotas de arquivo', async () => {
+        const key = authorizedDoc.accessKey;
+        legacyCalcs = [
+            { ...authorizedDoc, cteNumber: '123', legacyRef: 'legado:cte:401', legacyPdfFileId: 'pdf-cte', cteAccessKey: key },
+            { ...authorizedDoc, id: 'leg-min', documentType: 'MINUTA', status: 'MINUTA_EMITTED', minutaNumber: '456', legacyRef: 'legado:cte:402', legacyPdfFileId: 'pdf-min' },
+        ];
+        const open = vi.spyOn(window, 'open').mockReturnValue({ location: { href: '' }, opener: null } as unknown as Window);
+        try {
+            render(<MemoryRouter><div id="gx-layer" /><LegacyFreightSection orderId="ord-legacy" /></MemoryRouter>);
+            const cte = await screen.findByRole('article', { name: /CT-e nº 123 autorizado/ });
+            const min = await screen.findByRole('article', { name: /Minuta nº 456 emitida/ });
+            expect(within(cte).getByRole('button', { name: 'XML' })).toBeInTheDocument();
+            expect(within(min).queryByRole('button', { name: 'XML' })).toBeNull();
+            await userEvent.click(within(cte).getByRole('button', { name: 'PDF' }));
+            await userEvent.click(within(min).getByRole('button', { name: 'PDF' }));
+            await waitFor(() => expect(calls.map((call) => call.url)).toEqual([
+                '/orders/ord-legacy/freight-calculations',
+                `/fiscal/external-documents/${key}/pdf`,
+                '/legacy-archive/files/pdf-min/download',
+            ]));
+            expect(writes()).toEqual([]);
+        } finally {
+            open.mockRestore();
+        }
+    });
 
     it('emite o CT-e pela tabela: prepara sem duplicar e só então envia, uma vez', async () => {
         mountSection();

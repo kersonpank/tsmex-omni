@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import jwt from 'jsonwebtoken';
 import express from 'express';
+import { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
 import { errorHandler } from '../middleware/errorHandler.js';
 
@@ -26,6 +27,7 @@ describe('invoices routes — validação de frete oficial (Brief 5)', () => {
     const jwtSecret = `it-secret-invoice-${Date.now()}`;
     const accountId = 'a0000000-0000-0000-0000-000000000001';
     const orderId = 'b0000000-0000-0000-0000-000000000002';
+    const invoiceId = 'c0000000-0000-0000-0000-000000000003';
     let token = '';
     let currentRoles: Array<'ADMIN' | 'HUB'> = ['ADMIN'];
     let baseUrl = '';
@@ -37,8 +39,10 @@ describe('invoices routes — validação de frete oficial (Brief 5)', () => {
         orderFindUnique: prisma.order.findUnique,
         orderFreightCalculationFindFirst: prisma.orderFreightCalculation.findFirst,
         invoiceFindFirst: prisma.invoice.findFirst,
+        invoiceFindUnique: prisma.invoice.findUnique,
         invoiceItemFindFirst: prisma.invoiceItem.findFirst,
         invoiceCreate: prisma.invoice.create,
+        invoiceReceiptFindUnique: prisma.invoiceReceipt.findUnique,
         queryRaw: prisma.$queryRaw,
         transaction: prisma.$transaction,
     };
@@ -103,8 +107,10 @@ describe('invoices routes — validação de frete oficial (Brief 5)', () => {
         prisma.order.findUnique = original.orderFindUnique;
         prisma.orderFreightCalculation.findFirst = original.orderFreightCalculationFindFirst;
         prisma.invoice.findFirst = original.invoiceFindFirst;
+        prisma.invoice.findUnique = original.invoiceFindUnique;
         prisma.invoiceItem.findFirst = original.invoiceItemFindFirst;
         prisma.invoice.create = original.invoiceCreate;
+        prisma.invoiceReceipt.findUnique = original.invoiceReceiptFindUnique;
         prisma.$transaction = original.transaction;
         prisma.$queryRaw = original.queryRaw;
     });
@@ -163,6 +169,19 @@ describe('invoices routes — validação de frete oficial (Brief 5)', () => {
         } finally {
             currentRoles = ['ADMIN'];
         }
+    });
+
+    it('fatura paga no legado mostra saldo zero sem recebimento e recusa nova baixa', async () => {
+        prisma.invoice.findUnique = (async () => ({ total: new Prisma.Decimal('135.25'), status: 'PAID', legacyRef: 'legado:fatura:paid', receipts: [] })) as any;
+        prisma.invoiceReceipt.findUnique = (async () => null) as any;
+        const path = `/api/invoices/${invoiceId}/receipts`;
+        const response = await fetch(`${baseUrl}${path}`, { headers: { authorization: `Bearer ${token}` } });
+        assert.equal(response.status, 200);
+        const body = await response.json() as { data: unknown };
+        assert.deepEqual(body.data, { receipts: [], received: 135.25, balance: 0 });
+
+        const repeated = await httpPost(baseUrl, path, { amount: 135.25, idempotencyKey: invoiceId }, token);
+        assert.equal(repeated.status, 409);
     });
 
     it('reserves the invoice number with an advisory lock signature that Postgres has', async () => {

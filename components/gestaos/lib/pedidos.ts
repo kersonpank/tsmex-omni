@@ -30,7 +30,7 @@ export function orderStatusTone(status: string | null | undefined): Tone {
     return ORDER_STATUS_TONE[status as OrderStatus] ?? 'neutral';
 }
 
-export type OrderFilter = 'all' | 'AT_HUB' | 'IN_TRANSIT' | 'OUT_FOR_DELIVERY' | 'DELIVERED' | 'PENDING';
+export type OrderFilter = 'all' | OrderStatus;
 
 export const ORDER_FILTERS: Array<{ id: OrderFilter; label: string }> = [
     { id: 'all', label: 'Todos' },
@@ -39,6 +39,7 @@ export const ORDER_FILTERS: Array<{ id: OrderFilter; label: string }> = [
     { id: 'OUT_FOR_DELIVERY', label: 'Saiu para entrega' },
     { id: 'DELIVERED', label: 'Entregue' },
     { id: 'PENDING', label: 'Aguardando' },
+    { id: 'CANCELLED', label: 'Cancelados' },
 ];
 
 export const PAGE_SIZE = 50;
@@ -58,6 +59,16 @@ export function pageRange(offset: number, shown: number, total: number): string 
 export function placeOf(person: { legalName?: string; city?: string | null; state?: string | null } | null | undefined, fallback?: string | null): string {
     if (person?.city) return person.state ? `${person.city}/${person.state}` : person.city;
     return fallback ? cityOnly(fallback) : '—';
+}
+
+export function orderParty(order: OrderListItem, role: 'remetente' | 'destinatario'): { name: string | null; place: string } {
+    const person = role === 'remetente' ? order.remetentePerson : order.destinatarioPerson;
+    const fallback = role === 'remetente' ? order.demand?.origin : order.demand?.destination;
+    if (order.intakeMode === 'LEGADO') {
+        const name = person?.legalName ?? order.demand?.rawInputData?.legacyParties?.[role] ?? null;
+        return { name, place: fallback ?? placeOf(person) };
+    }
+    return { name: person?.legalName ?? null, place: placeOf(person, fallback) };
 }
 
 /** Onde a carga está agora, em uma expressão curta. */

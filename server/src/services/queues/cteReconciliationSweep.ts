@@ -57,7 +57,7 @@ export async function sweepPendingCteReconciliation(
     const result: CteReconciliationSweepResult = { requeued: 0, lookups: 0, resubmitted: 0, alerted: 0, resolved: 0 };
 
     const calcs = await db.orderFreightCalculation.findMany({
-        where: { status: 'CTE_PENDING_RECONCILIATION' },
+        where: { status: 'CTE_PENDING_RECONCILIATION', legacyRef: null },
         orderBy: { updatedAt: 'asc' },
         take: CANDIDATE_SCAN,
         select: {

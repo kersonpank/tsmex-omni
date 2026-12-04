@@ -6,7 +6,7 @@ import { createOrMergeSystemAlert } from '../systemAlertService.js';
 import { originHubIdOfManifest } from '../exceptions/alertOwner.js';
 
 export const MANIFEST_PAYABLE_DEFAULT_DUE_DAYS = 7;
-/** O sweep só olha viagens concluídas recentemente; as mais antigas seguem pelo botão manual. */
+/** O sweep olha viagens operacionais concluídas recentemente. */
 const SWEEP_WINDOW_DAYS = 30;
 const SWEEP_BATCH = 20;
 
@@ -102,6 +102,7 @@ export async function generatePendingManifestPayables(
     const manifests = await db.manifest.findMany({
         where: {
             status: 'COMPLETED',
+            legacyRef: null,
             linkId: { not: null },
             completedAt: { gte: new Date(now.getTime() - SWEEP_WINDOW_DAYS * 86_400_000) },
             payables: { none: { sourceType: 'MANIFEST' } },

@@ -28,8 +28,14 @@ export interface InvoiceRow {
     items?: InvoiceItemRow[];
 }
 
-export function useInvoices() {
-    return useResource<InvoiceRow[]>('invoices:list', async () => ((await invoicesApi.list({ limit: 100 })).data ?? []) as InvoiceRow[], { staleMs: 30_000 });
+const INVOICES_PAGE_SIZE = 100;
+
+export function useInvoices(page: number) {
+    return useResource<{ items: InvoiceRow[]; hasMore: boolean }>(`invoices:list:${page}`, async () => {
+        const response = await invoicesApi.list({ limit: INVOICES_PAGE_SIZE + 1, offset: page * INVOICES_PAGE_SIZE });
+        const invoices = (response.data ?? []) as InvoiceRow[];
+        return { items: invoices.slice(0, INVOICES_PAGE_SIZE), hasMore: invoices.length > INVOICES_PAGE_SIZE };
+    }, { staleMs: 30_000 });
 }
 
 const EL_PAGE = 200;
@@ -71,9 +77,9 @@ async function mapLimited<T, R>(list: T[], limit: number, task: (item: T) => Pro
  * `GET /invoices/:id/receipts`. Busca só das faturas abertas, poucas por vez. Fatura cuja
  * leitura falhar fica de fora do mapa e o total mostra "aproximado".
  */
-export function useReceivable() {
-    const invoices = useInvoices();
-    const open = useMemo(() => (invoices.data ?? []).filter((invoice) => isInvoiceOpen(invoice)), [invoices.data]);
+export function useReceivable(page = 0) {
+    const invoices = useInvoices(page);
+    const open = useMemo(() => (invoices.data?.items ?? []).filter((invoice) => isInvoiceOpen(invoice)), [invoices.data]);
     const key = open.length ? `invoices:balances:${open.map((invoice) => invoice.id).join(',')}` : null;
     const balances = useResource<Record<string, number>>(
         key,
@@ -90,7 +96,7 @@ export function useReceivable() {
         { staleMs: 30_000 },
     );
     const totals = useMemo(
-        () => (invoices.data && (open.length === 0 || balances.data) ? receivableTotals(invoices.data, balances.data ?? {}) : null),
+        () => (invoices.data && (open.length === 0 || balances.data) ? receivableTotals(invoices.data.items, balances.data ?? {}) : null),
         [invoices.data, balances.data, open.length],
     );
     return { invoices, balances: balances.data, totals };

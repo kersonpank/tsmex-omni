@@ -1,8 +1,12 @@
 import { promoteClients } from './accounts.js';
 import { promoteQuoteContacts, promoteSellerEmails } from './contacts.js';
+import { promoteCtes } from './ctes.js';
+import { promoteInvoices } from './invoices.js';
 import { promoteDrivers, promotePersons, promoteVehicles } from './masterData.js';
+import { promoteOrders, promoteTsmClients, raiseLegacyOrderSequence } from './orders.js';
 import { promoteClientTables, promoteGeneralTables, promoteRoutes } from './pricing.js';
-import { newContext, type PromotionHandler, type PromotionOutcome } from './types.js';
+import { promoteTrips } from './trips.js';
+import { newContext, type PromotionHandler, type PromotionOptions, type PromotionOutcome } from './types.js';
 
 /**
  * Orquestra a promoção do arquivo do legado. A ordem importa: pessoas antes de clientes, veículos e
@@ -25,6 +29,11 @@ export const PROMOTION_STEPS: PromotionStep[] = [
     { name: 'tabelas_clientes', source: 'tabelas_clientes', run: promoteClientTables },
     { name: 'contatos', source: 'cotacoes', run: promoteQuoteContacts },
     { name: 'vendedores', source: 'vendedores', run: promoteSellerEmails },
+    { name: 'clientes_tsm', source: 'pedidos', run: promoteTsmClients },
+    { name: 'pedidos', source: 'pedidos', run: promoteOrders },
+    { name: 'ctes', source: 'ctes', run: promoteCtes },
+    { name: 'viagens', source: 'viagens', run: promoteTrips },
+    { name: 'faturas', source: 'financeiro_receitas', run: promoteInvoices },
 ];
 
 /** Listagens do legado sem modelo equivalente no TSM: nunca promovidas, só relatadas. */
@@ -41,12 +50,17 @@ export function selectSteps(only?: string[]): PromotionStep[] {
     return PROMOTION_STEPS.filter((s) => only.includes(s.name));
 }
 
-export async function promoteLegacyArchive(options: { dryRun: boolean; only?: string[]; log?: (m: string) => void }): Promise<{ outcomes: PromotionOutcome[]; skipped: Array<{ entity: string; reason: string }> }> {
+export async function promoteLegacyArchive(options: PromotionOptions & { only?: string[] }): Promise<{ outcomes: PromotionOutcome[]; skipped: Array<{ entity: string; reason: string }> }> {
     const ctx = newContext(options);
     const outcomes: PromotionOutcome[] = [];
-    for (const step of selectSteps(options.only)) {
-        ctx.log(`▶ ${step.name}${options.dryRun ? ' (simulação)' : ''}`);
-        outcomes.push(...(await step.run(ctx)));
+    try {
+        for (const step of selectSteps(options.only)) {
+            ctx.log(`▶ ${step.name}${options.dryRun ? ' (simulação)' : ''}`);
+            outcomes.push(...(await step.run(ctx)));
+        }
+    } finally {
+        // Lotes de pedidos já confirmados continuam reservando seus números se uma etapa posterior falhar.
+        await raiseLegacyOrderSequence(ctx);
     }
     const skipped = Object.entries(NOT_PROMOTED)
         .filter(([entity]) => !options.only?.length || options.only.includes(entity))

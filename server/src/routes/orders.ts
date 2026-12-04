@@ -244,8 +244,10 @@ async function buildOrdersWhere(req: AuthRequest): Promise<Prisma.OrderWhereInpu
 
     if (q && String(q).trim()) {
         const term = String(q).trim();
+        const orderNumber = /^#?\d+$/.test(term) ? Number(term.replace(/^#/, '')) : null;
         andFilters.push({
             OR: [
+                ...(orderNumber !== null && orderNumber > 0 && orderNumber <= 2147483647 ? [{ demand: { orderNumber } }] : []),
                 { id: { contains: term, mode: 'insensitive' } },
                 { nfNumber: { contains: term, mode: 'insensitive' } },
                 { demand: { nfNumber: { contains: term, mode: 'insensitive' } } },

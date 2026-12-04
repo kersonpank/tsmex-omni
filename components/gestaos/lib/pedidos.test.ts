@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { orderFilterParams, orderStatusLabel, orderWhere, pageRange, placeOf } from './pedidos';
+import { orderFilterParams, orderParty, orderStatusLabel, orderWhere, pageRange, placeOf } from './pedidos';
 
 describe('pedidos', () => {
     it('traduz a situação e nunca mostra o enum cru', () => {
@@ -11,6 +11,7 @@ describe('pedidos', () => {
     it('monta os filtros do servidor sem campos vazios', () => {
         expect(orderFilterParams('  ', 'all')).toEqual({});
         expect(orderFilterParams(' 123 ', 'AT_HUB')).toEqual({ q: '123', status: 'AT_HUB' });
+        expect(orderFilterParams('#181994', 'CANCELLED')).toEqual({ q: '#181994', status: 'CANCELLED' });
     });
 
     it('descreve a faixa da página', () => {
@@ -23,6 +24,13 @@ describe('pedidos', () => {
         expect(placeOf({ city: 'Recife', state: 'PE' })).toBe('Recife/PE');
         expect(placeOf(null, 'Fortaleza, CE')).toBe('Fortaleza');
         expect(placeOf(null, null)).toBe('—');
+    });
+
+    it('mostra o nome e a UF que vieram da listagem quando a parte do pedido legado não tem Person', () => {
+        expect(orderParty({
+            id: 'order', demandId: 'demand', status: 'PENDING', intakeMode: 'LEGADO', createdAt: '', updatedAt: '',
+            demand: { id: 'demand', destination: 'São Luís/MA', rawInputData: { legacyParties: { destinatario: 'Comprador do legado' } } },
+        }, 'destinatario')).toEqual({ name: 'Comprador do legado', place: 'São Luís/MA' });
     });
 
     it('onde está: hub atual ou na estrada', () => {

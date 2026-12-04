@@ -260,6 +260,7 @@ export async function sweepCancelledAverbacoes(options: { transport?: AtmTranspo
     const now = options.now ?? new Date();
     const candidates = await prisma.orderFreightCalculation.findMany({
         where: {
+            legacyRef: null,
             documentType: 'CTE',
             status: 'CTE_CANCELLED',
             cteCancelXmlStorageKey: { not: null },
@@ -292,6 +293,7 @@ export async function sweepPendingAverbacoes(options: { transport?: AtmTransport
     await reviveHttp522Averbacoes().catch(() => 0);
     const candidates = await prisma.orderFreightCalculation.findMany({
         where: {
+            legacyRef: null,
             documentType: 'CTE',
             status: 'CTE_AUTHORIZED',
             cteProtocol: { not: null },

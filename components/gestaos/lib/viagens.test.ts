@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Manifest, ManifestFiscalDocument } from '../../../types/index';
 import { countTripsByFilter, marginView, matchesTripFilter, matchesTripQuery, parseTripFilter, tripMilestones } from './viagens';
+import { tripCode } from './trips';
 
 const doc = (over: Partial<ManifestFiscalDocument>): ManifestFiscalDocument =>
     ({ id: 'd', manifestId: 'm', documentType: 'MDFE', status: 'AUTHORIZED', createdAt: '', updatedAt: '', ...over }) as ManifestFiscalDocument;
@@ -60,6 +61,12 @@ describe('busca de viagem', () => {
         expect(matchesTripQuery(t, 'ABCDEF12')).toBe(true);
         expect(matchesTripQuery(t, 'fortaleza salvador')).toBe(false);
         expect(matchesTripQuery(t, '  ')).toBe(true);
+    });
+
+    it('identifica e encontra a viagem histórica pelo número do Lonngren', () => {
+        const legacy = trip({ legacyRef: 'legado:viagem:14622' });
+        expect(tripCode(legacy)).toBe('14622');
+        expect(matchesTripQuery(legacy, '14622')).toBe(true);
     });
 });
 
