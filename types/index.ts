@@ -325,6 +325,18 @@ export interface CtePreflightResult {
 
 export type PersonDocumentType = 'CPF' | 'CNPJ';
 
+export type NotificationEvent = 'QUOTE_SENT' | 'ORDER_RECEIVED' | 'PICKUP_SCHEDULED' | 'CTE_ISSUED' | 'MINUTA_ISSUED'
+    | 'ORDER_OCCURRENCE' | 'ORDER_DELIVERED' | 'INVOICE_ISSUED' | 'INVOICE_DUE' | 'INVOICE_OVERDUE';
+
+export interface NotificationSubscription {
+    id: string;
+    scopePersonId: string;
+    event: NotificationEvent;
+    channel: 'EMAIL' | 'WHATSAPP' | 'SMS';
+    active: boolean;
+    source: 'LEGADO' | 'MANUAL';
+}
+
 export interface PersonContact {
     id: string;
     personId: string;
@@ -332,6 +344,8 @@ export interface PersonContact {
     phone?: string | null;
     email?: string | null;
     relation?: string | null;
+    role?: string | null;
+    subscriptions?: NotificationSubscription[];
     createdAt?: string;
     updatedAt?: string;
 }
@@ -339,6 +353,7 @@ export interface PersonContact {
 // ========== ENTITIES ==========
 
 export interface PersonPaymentAccount {
+    id?: string;
     bankCode?: string | null;
     accountType?: string | null;
     agency?: string | null;
@@ -350,6 +365,50 @@ export interface PersonPaymentAccount {
     isPrimary?: boolean;
 }
 
+export interface PersonAddress {
+    id: string;
+    kind: 'PICKUP' | 'DELIVERY' | 'BILLING' | 'OTHER';
+    contactName?: string | null;
+    phone?: string | null;
+    hours?: string | null;
+    cep?: string | null;
+    address?: string | null;
+    number?: string | null;
+    complement?: string | null;
+    neighborhood?: string | null;
+    city?: string | null;
+    state?: string | null;
+    notes?: string | null;
+}
+
+export interface Seller {
+    id: string;
+    nickname?: string | null;
+    defaultCommissionPercent?: string | null;
+    active: boolean;
+}
+
+export interface CustomerTerms {
+    seller?: (Seller & { person: { legalName: string } }) | null;
+    sellerCommissionPercent?: string | null;
+    paymentTermCode?: string | null;
+    paymentTermLabel?: string | null;
+    creditLimit?: string | null;
+    creditStatus: 'OK' | 'BLOCKED' | 'DEBTOR' | 'INACTIVE' | 'PROTECTED';
+    creditStatusSince?: string | null;
+    activity?: 'COMMERCE' | 'INDUSTRY' | 'NON_TAXPAYER' | 'RURAL_PRODUCER' | 'CARRIER' | 'ENERGY_DISTRIBUTOR' | 'TELECOM_PROVIDER' | null;
+    taxRegime?: string | null;
+    icmsTaxpayer?: boolean | null;
+    autoInvoice: boolean;
+    groupDocsPerInvoice: boolean;
+    cargoInsuranceRequired?: boolean | null;
+    freightInfoOnCte?: boolean | null;
+    pickupEnabled?: boolean | null;
+    cteNotes?: string | null;
+    firstMovementAt?: string | null;
+    lastMovementAt?: string | null;
+}
+
 export interface Person {
     paymentAccounts?: PersonPaymentAccount[];
     id: string;
@@ -357,6 +416,16 @@ export interface Person {
     document: string;
     legalName: string;
     tradeName?: string;
+    email?: string | null;
+    phone?: string | null;
+    mobilePhone?: string | null;
+    website?: string | null;
+    foreign?: boolean;
+    cnaes?: Array<{ id: string; code: string; description: string; isPrimary: boolean }>;
+    addresses?: PersonAddress[];
+    seller?: Seller | null;
+    customerTerms?: CustomerTerms | null;
+    linkedPersons?: Array<{ id: string; receivesBilling: boolean; linkedPerson: { id: string; document: string; legalName: string } }>;
     cep?: string;
     address?: string;
     number?: string;

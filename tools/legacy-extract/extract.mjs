@@ -48,6 +48,12 @@ const signatures = new Map([
   ['png', Buffer.from([0x89, 0x50, 0x4e, 0x47])],
 ]);
 const htmlStart = /^\s*(?:<!doctype\s+html\b|<html\b)/i;
+const secretKey = /senha|password|pass$|token/i;
+const registryJob = /^(?:pessoa_detalhe|cliente_detalhe|cliente_vinculos|motorista_detalhe|veiculo_detalhe|vendedor_detalhe|usuarios|agentes|cat_.+)$/;
+
+export function redactCredentials(value) {
+  return JSON.stringify(value, (key, item) => secretKey.test(key) ? '[removido]' : item);
+}
 
 function getPath(obj, dotted) {
   if (!dotted) return obj;
@@ -71,6 +77,7 @@ class SessionExpired extends Error {}
 /** Baixa uma requisição concreta (com páginas, se o job pagina). */
 async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
   const paged = job.paginate?.param;
+    const redact = job.redactCredentials || registryJob.test(job.name);
   const start = job.paginate?.start ?? 1;
   let lastHash = null;
   for (let page = start; page < start + (paged ? config.maxPages : 1); page++) {
@@ -93,7 +100,7 @@ async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
       }
     }
     const status = res.status();
-    const body = await res.body();
+    let body = await res.body();
     const type = res.headers()['content-type'] ?? '';
     // Sessão vencida: o legado redireciona/devolve a tela de login (HTML) onde esperávamos dados.
     // O legado também responde 200 com uma linha "sessão expirou" dentro do JSON.
@@ -122,7 +129,17 @@ async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
       // O legado às vezes devolve JSON malformado (caractere de controle/aspas de um cadastro). O arquivo
       // é guardado como veio mesmo assim; o importador repara a leitura. A paginação continua.
       let parsed = null;
-      try { parsed = parseJson(body); } catch (err) { parseError = err.message.slice(0, 160); }
+      try { parsed = parseJson(body); } catch (err) {
+        if (redact) {
+          // A mensagem do parser pode conter o valor de um campo. Nunca grave/logue o corpo ilegível.
+          await log({ job: job.name, id, status, ok: false, reason: 'json-ilegivel', path: url.pathname });
+          out.warn(`  ⚠️  ${job.name}/${id}: JSON ilegível (não arquivado)`);
+          await sleep(config.delayMs);
+          break;
+        }
+        parseError = err.message.slice(0, 160);
+      }
+      if (redact) body = Buffer.from(redactCredentials(parsed));
       const list = parsed == null ? null : getPath(parsed, job.listPath);
       // `metaKey`: linha de totais que o legado mistura aos registros (ex.: { totregs }). Não conta como item.
       items = Array.isArray(list) ? list.filter((x) => !(job.metaKey && x && typeof x === 'object' && job.metaKey in x)).length : null;
@@ -140,7 +157,8 @@ async function fetchUnit(ctx, guard, config, job, unit, done, log, out) {
     await log({
       job: job.name, id, status, ok: true, bytes: body.length, sha256: hash, items,
       ...(parseError ? { parseError } : {}), file: path.relative(config.outDir, file), path: url.pathname,
-      ...(unit.fields ? { fields: unit.fields } : {}), ...(unit.ref === undefined ? {} : { ref: unit.ref }),
+      ...(unit.fields ? { fields: redact ? JSON.parse(redactCredentials(unit.fields)) : unit.fields } : {}),
+      ...(unit.ref === undefined ? {} : { ref: unit.ref }),
     });
     done.add(`${job.name}/${id}`);
     out.log(`  ${parseError ? '⚠️' : '✓'} ${job.name}/${id} (${body.length} bytes${items != null ? `, ${items} itens` : ''}${parseError ? `, JSON inválido: ${parseError}` : ''})`);
@@ -177,6 +195,11 @@ function fieldsFrom(item, mapping = {}) {
   }));
 }
 
+const fieldTransforms = {
+  cpf: (value) => String(value).replace(/\D/g, '').padStart(11, '0'),
+  unpaddedDigits: (value) => String(value).replace(/\D/g, '').replace(/^0+(?=\d)/, ''),
+};
+
 async function lookupIndex(config, lookup, out) {
   const byFileId = new Map();
   const byKey = new Map();
@@ -193,6 +216,7 @@ async function lookupIndex(config, lookup, out) {
 /** Identifica unidades únicas, filtrando as origens e resolvendo as variáveis de cada item. */
 async function idsFrom(config, job, split, out) {
   const sources = Array.isArray(split.fromJob) ? split.fromJob : [split.fromJob];
+  const idFields = [split.idField].flat();
   const where = Object.entries(split.where ?? {}).map(([field, expression]) => [field, new RegExp(expression)]);
   const lookup = split.lookup && await lookupIndex(config, split.lookup, out);
   const refFields = Object.fromEntries(templateVariables(job.fileRef)
@@ -206,7 +230,7 @@ async function idsFrom(config, job, split, out) {
       const list = getPath(value, split.listPath);
       const items = Array.isArray(list) ? list : !split.listPath && list && typeof list === 'object' ? [list] : [];
       for (const item of items) {
-        const rawId = getPath(item, split.idField);
+        const rawId = idFields.map((field) => getPath(item, field)).find((value) => value != null && String(value).trim() !== '');
         if (rawId == null) continue;
         const id = String(rawId);
         if (fields.has(id) || !where.every(([field, pattern]) => {
@@ -224,7 +248,12 @@ async function idsFrom(config, job, split, out) {
           continue;
         }
         skipped.delete(id);
-        fields.set(id, { ...fieldsFrom(item, refFields), ...fieldsFrom(item, split.fields), ...joined });
+        const values = { ...fieldsFrom(item, refFields), ...fieldsFrom(item, split.fields), ...joined };
+        for (const [field, transform] of Object.entries(split.transforms ?? {})) {
+          if (!Object.hasOwn(fieldTransforms, transform)) throw new Error(`Transformação desconhecida: ${transform}`);
+          if (Object.hasOwn(values, field)) values[field] = fieldTransforms[transform](values[field]);
+        }
+        fields.set(id, values);
       }
     }
   }

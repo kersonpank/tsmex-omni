@@ -3,18 +3,19 @@ import { z } from 'zod';
 import { newPasswordSchema } from '../lib/passwordPolicy.js';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
-import { Prisma } from '@prisma/client';
+import { NotificationChannel, NotificationEvent, Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
 import { isValidCpf, isValidCnpj } from '../services/documentValidation.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
-import { getParamId } from '../lib/routeUtils.js';
+import { getParamId, getParamString } from '../lib/routeUtils.js';
 import { ensureBillingAccountForPayer, provisionClientAccount } from '../services/billing/ensureBillingAccountForPayer.js';
 import { validateSelectedCity, validateSelectedAddress } from '../services/selectedCity.js';
 import { ensurePublicCnpjPerson } from '../services/intake/publicCnpjParty.js';
 import { lookupCnpjSuggestion } from '../services/documentLookup.js';
 
 const router = Router();
+const registryPersonFields = { email: true, phone: true, mobilePhone: true, website: true, foreign: true, legacyRef: true } as const;
 
 /** Remove pontuação e normaliza espaços para busca (ex: "w. da s" encontra "W. DA S. MESQUITA") */
 function normalizeForSearch(s: string): string {
@@ -252,6 +253,7 @@ router.get('/search', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthR
 
         const persons = await prisma.person.findMany({
             where,
+            omit: registryPersonFields,
             include: {
                 clients: { select: { id: true, companyName: true } },
                 links: { select: { id: true, name: true } },
@@ -284,6 +286,7 @@ router.get('/lookup-document/:document', authenticate, authorize('ADMIN', 'HUB')
         }
         const existing = await prisma.person.findUnique({
             where: { document },
+            omit: registryPersonFields,
             include: {
                 clients: { select: { id: true, companyName: true } },
                 links: { select: { id: true, name: true } },
@@ -370,13 +373,26 @@ router.get('/', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: 
     }
 });
 
+router.get('/notification-senders', authenticate, authorize('ADMIN'), async (_req, res, next) => {
+    try {
+        const senders = await prisma.notificationSender.findMany({ orderBy: { kind: 'asc' } });
+        res.json({ success: true, data: senders });
+    } catch (error) {
+        next(error);
+    }
+});
+
+const subscriptionOrder = [{ scopePersonId: 'asc' }, { event: 'asc' }, { channel: 'asc' }] satisfies Prisma.NotificationSubscriptionOrderByWithRelationInput[];
+
 // GET /api/persons/:id - Get person detail
 router.get('/:id', authenticate, async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const id = getParamId(req.params);
+        const admin = req.user!.roles.includes('ADMIN');
 
         const person = await prisma.person.findUnique({
             where: { id },
+            omit: admin ? { legacyRef: true } : registryPersonFields,
             include: {
                 clients: {
                     include: {
@@ -391,8 +407,17 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response, next: N
                 },
                 hubs: { select: { id: true, name: true, code: true } },
                 fiscalEmitters: { select: { id: true, active: true } },
-                contacts: { orderBy: { createdAt: 'asc' } },
-                users: req.user!.roles.includes('ADMIN')
+                contacts: { orderBy: { createdAt: 'asc' }, include: { subscriptions: admin ? { orderBy: subscriptionOrder } : false } },
+                cnaes: admin ? { orderBy: [{ isPrimary: 'desc' }, { code: 'asc' }] } : false,
+                addresses: admin ? { orderBy: { kind: 'asc' } } : false,
+                sellers: admin,
+                customerTerms: admin ? { include: { seller: { include: { person: { select: { legalName: true } } } } } } : false,
+                linkedPersons: admin ? {
+                    include: { linkedPerson: { select: { id: true, legalName: true, document: true } } },
+                    orderBy: { linkedPerson: { legalName: 'asc' } },
+                } : false,
+                paymentAccounts: admin ? { orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] } : false,
+                users: admin
                     ? {
                           select: {
                               id: true,
@@ -421,9 +446,10 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response, next: N
             }
         }
 
+        const { sellers, ...data } = person;
         res.json({
             success: true,
-            data: person,
+            data: admin ? { ...data, seller: sellers?.[0] ?? null } : data,
         });
     } catch (error) {
         next(error);
@@ -445,6 +471,7 @@ router.get('/:id/contacts', authenticate, authorize('ADMIN', 'HUB'), async (req:
         const contacts = await prisma.personContact.findMany({
             where: { personId: id },
             orderBy: { createdAt: 'asc' },
+            include: { subscriptions: req.user!.roles.includes('ADMIN') ? { orderBy: subscriptionOrder } : false },
         });
         res.json({ success: true, data: contacts });
     } catch (error) {
@@ -466,10 +493,64 @@ router.post('/:id/contacts', authenticate, authorize('ADMIN', 'HUB'), async (req
                 name: body.name,
                 phone: body.phone,
                 email: body.email,
-                relation: body.role || body.relation || null,
+                role: body.role,
+                relation: body.relation || body.role || null,
             },
         });
         res.status(201).json({ success: true, data: contact });
+    } catch (error) {
+        if (error instanceof z.ZodError) return next(new AppError(error.errors[0]?.message ?? 'Payload inválido', 400));
+        next(error);
+    }
+});
+
+const createNotificationSubscriptionSchema = z.object({
+    personContactId: z.string().uuid(),
+    scopePersonId: z.string().uuid().optional(),
+    event: z.nativeEnum(NotificationEvent),
+    channel: z.nativeEnum(NotificationChannel),
+});
+const updateNotificationSubscriptionSchema = z.object({ active: z.boolean() });
+
+router.post('/:id/notification-subscriptions', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const id = getParamId(req.params);
+        const body = createNotificationSubscriptionSchema.parse(req.body);
+        const scopePersonId = body.scopePersonId ?? id;
+        const subscription = await prisma.$transaction(async (tx) => {
+            const contact = await tx.personContact.findFirst({ where: { id: body.personContactId, personId: id }, select: { email: true } });
+            if (!contact) throw new AppError('Contato não encontrado nesta pessoa', 404);
+            if (body.channel === 'EMAIL' && !z.string().email().safeParse(contact.email?.trim()).success) {
+                throw new AppError('O contato precisa de um e-mail válido', 400);
+            }
+            if (scopePersonId !== id && !await tx.person.findUnique({ where: { id: scopePersonId }, select: { id: true } })) {
+                throw new AppError('Pessoa de referência não encontrada', 404);
+            }
+            const [created] = await tx.notificationSubscription.createManyAndReturn({
+                data: { ...body, scopePersonId, source: 'MANUAL' }, skipDuplicates: true,
+            });
+            if (!created) throw new AppError('Esta inscrição já existe', 409);
+            return created;
+        });
+        res.status(201).json({ success: true, data: subscription });
+    } catch (error) {
+        if (error instanceof z.ZodError) return next(new AppError(error.errors[0]?.message ?? 'Payload inválido', 400));
+        next(error);
+    }
+});
+
+router.patch('/:id/notification-subscriptions/:subscriptionId', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const id = getParamId(req.params);
+        const subscriptionId = getParamString(req.params, 'subscriptionId');
+        if (!subscriptionId) throw new AppError('Inscrição não encontrada nesta pessoa', 404);
+        const data = updateNotificationSubscriptionSchema.parse(req.body);
+        const [subscription] = await prisma.notificationSubscription.updateManyAndReturn({
+            where: { id: subscriptionId, personContact: { personId: id } },
+            data,
+        });
+        if (!subscription) throw new AppError('Inscrição não encontrada nesta pessoa', 404);
+        res.json({ success: true, data: subscription });
     } catch (error) {
         if (error instanceof z.ZodError) return next(new AppError(error.errors[0]?.message ?? 'Payload inválido', 400));
         next(error);

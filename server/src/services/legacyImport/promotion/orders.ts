@@ -7,6 +7,8 @@ import { updateHistoryRows } from './bulkHistory.js';
 import { resolveLegacyDocument } from './documents.js';
 import { legacyDate, legacyNumber } from './historySource.js';
 import { evolutionData, loadOrderSeeds, ORDER_BATCH, orderPlaces, orderReference, partyRoles, type LegacyOrderSeed, type PayerAccount } from './orderSource.js';
+import { keyOf } from './registryAdapters.js';
+import { occurrenceIds } from './registryCatalogs.js';
 import { chunk, text } from './source.js';
 import type { PromotedOrder, PromotionContext, PromotionHandler, PromotionOutcome } from './types.js';
 
@@ -180,11 +182,12 @@ function stableJson(value: Record<string, unknown>): string {
         ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 }
 
-function historyRows({ evolution, collection, createdAt }: LegacyOrderSeed, orderId: string) {
+function historyRows({ evolution, collection, createdAt }: LegacyOrderSeed, orderId: string, occurrences: ReadonlyMap<string, string>) {
     const items: Array<Prisma.OrderHistoryCreateManyInput & { id: string }> = evolution.flatMap(({ id, data }) => evolutionData(data).map((event, index) => ({
         id: `${IMPORTED_CHILD_PREFIX}evolucao:${orderId}:${id}:${index}`,
         orderId,
         eventType: 'NOTE',
+        occurrenceTypeId: occurrences.get(keyOf(event.ocorrencia_edi ?? event.ocorrencia ?? event.codigo) ?? '') ?? null,
         description: [text(event, 'descricao'), text(event, 'ocorrencia_edi'), text(event, 'ocorrencia_nfs'), text(event, 'justifica')].filter(Boolean).join(' · ')
             || `Evolução do legado${text(event, 'codigo') ? ` ${text(event, 'codigo')}` : ''}`,
         createdAt: eventDate(event) ?? createdAt,
@@ -193,16 +196,17 @@ function historyRows({ evolution, collection, createdAt }: LegacyOrderSeed, orde
         id: `${IMPORTED_CHILD_PREFIX}coleta:${orderId}:${id}`,
         orderId,
         eventType: 'NOTE' as const,
+        occurrenceTypeId: null,
         description: `Coleta do legado: ${stableJson(data)}`,
         createdAt: eventDate(data) ?? createdAt,
     })));
     return items;
 }
 
-function makeRows(seed: LegacyOrderSeed, ids: { demandId: string; orderId: string }, clientId: string | null, people: Awaited<ReturnType<typeof personsByDocument>>) {
+function makeRows(seed: LegacyOrderSeed, ids: { demandId: string; orderId: string }, clientId: string | null, people: Awaited<ReturnType<typeof personsByDocument>>, occurrences: ReadonlyMap<string, string>) {
     const { demandId, orderId } = ids;
     const notes = noteRows(seed, orderId);
-    const history = historyRows(seed, orderId);
+    const history = historyRows(seed, orderId, occurrences);
     const { origin, destination } = orderPlaces(seed);
     const originName = placeName(origin);
     const destinationName = placeName(destination);
@@ -285,7 +289,7 @@ function syncChildren<T extends { id: string; orderId: string }>(wanted: T[], pr
     return { created, updated, deleted };
 }
 
-async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSeed[]) {
+async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSeed[], occurrences: ReadonlyMap<string, string>) {
     const outcomes: PromotionOutcome[] = [];
     const promoted = new Map<string, PromotedOrder>();
     const reject = ({ row, code }: LegacyOrderSeed, detail: string) => outcomes.push({ entity: 'pedidos', legacyKey: row.legacyKey, key: code, result: 'rejected', detail });
@@ -311,7 +315,7 @@ async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSee
         const previous = current.byRef.get(orderReference(seed.code));
         const clientId = seed.account ? ctx.plannedClients.get(seed.account.id) ?? clients.get(seed.account.id) ?? null : null;
         const ids = { demandId: previous?.id ?? randomUUID(), orderId: previous?.order?.id ?? randomUUID() };
-        return { seed, previous, clientId, ...makeRows(seed, ids, clientId, people) };
+        return { seed, previous, clientId, ...makeRows(seed, ids, clientId, people, occurrences) };
     });
 
     const newDemands = plans.filter(({ previous }) => !previous).map(({ demand }) => demand);
@@ -331,7 +335,11 @@ async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSee
         tx.orderHistory.findMany({ where: { orderId: { in: orderIds }, id: { startsWith: IMPORTED_CHILD_PREFIX } } }),
     ]);
     const notes = syncChildren(accepted.flatMap((plan) => plan.notes), oldNotes);
-    const history = syncChildren(accepted.flatMap((plan) => plan.history), oldHistory);
+    const knownOccurrences = new Map(oldHistory.map(({ id, occurrenceTypeId }) => [id, occurrenceTypeId]));
+    const wantedHistory = accepted.flatMap((plan) => plan.history).map((row) => ({
+        ...row, occurrenceTypeId: knownOccurrences.get(row.id) ?? row.occurrenceTypeId,
+    }));
+    const history = syncChildren(wantedHistory, oldHistory);
     const changedChildren = new Set([...notes.created, ...notes.updated, ...notes.deleted, ...history.created, ...history.updated, ...history.deleted].map(({ orderId }) => orderId));
     const changedDemands = accepted.filter(({ demand, previous }) => previous && differs(previous, demand));
     const changedOrders = accepted.filter(({ order, previous }) => previous?.order && differs(previous.order, order));
@@ -363,8 +371,9 @@ async function promoteBatch(tx: Db, ctx: PromotionContext, batch: LegacyOrderSee
 export const promoteOrders: PromotionHandler = async (ctx) => {
     const source = await loadOrderSeeds(ctx);
     const outcomes = [...source.outcomes];
+    const occurrences = source.orders.length ? await occurrenceIds(ctx) : new Map<string, string>();
     for (const batch of chunk(source.orders, ORDER_BATCH)) {
-        const result = ctx.dryRun ? await promoteBatch(prisma, ctx, batch) : await prisma.$transaction((tx) => promoteBatch(tx, ctx, batch), { timeout: 60_000 });
+        const result = ctx.dryRun ? await promoteBatch(prisma, ctx, batch, occurrences) : await prisma.$transaction((tx) => promoteBatch(tx, ctx, batch, occurrences), { timeout: 60_000 });
         outcomes.push(...result.outcomes);
         for (const [code, order] of result.promoted) {
             ctx.plannedOrders.set(code, order);

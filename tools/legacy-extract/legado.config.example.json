@@ -35,6 +35,194 @@
       },
       "archiveKey": "codigo",
       "metaKey": "totregs"
+    },
+    {
+      "name": "pessoa_detalhe",
+      "path": "/mobile/pessoas/json/acha.php",
+      "format": "json",
+      "query": {
+        "pessoaid": "{id}",
+        "documento": "{documento}",
+        "tipodoc": "{tipodoc}"
+      },
+      "vars": {
+        "documento": "",
+        "tipodoc": ""
+      },
+      "split": {
+        "type": "ids",
+        "fromJob": "pessoas",
+        "idField": "pessoaid",
+        "fields": {
+          "documento": "documento",
+          "tipodoc": "tipodoc"
+        },
+        "transforms": {
+          "documento": "unpaddedDigits"
+        }
+      },
+      "archiveWhole": true
+    },
+    {
+      "name": "cliente_detalhe",
+      "path": "/mobile/clientes/json/acha.php",
+      "format": "json",
+      "query": {
+        "codigo": "{id}"
+      },
+      "split": {
+        "type": "ids",
+        "fromJob": "clientes",
+        "idField": [
+          "pessoaid",
+          "codigo"
+        ],
+        "where": {
+          "ultmov": "^(?:(?:202[3-9]|20[3-9][0-9]|2[1-9][0-9]{2})-\\d{2}-\\d{2}|\\d{2}/\\d{2}/(?:202[3-9]|20[3-9][0-9]|2[1-9][0-9]{2}))$"
+        }
+      },
+      "archiveWhole": true
+    },
+    {
+      "name": "cliente_vinculos",
+      "path": "/mobile/clientes/json/pessoasv.php",
+      "format": "json",
+      "query": {
+        "cliente": "{id}"
+      },
+      "split": {
+        "type": "ids",
+        "fromJob": "clientes",
+        "idField": [
+          "pessoaid",
+          "codigo"
+        ],
+        "where": {
+          "ultmov": "^(?:(?:202[3-9]|20[3-9][0-9]|2[1-9][0-9]{2})-\\d{2}-\\d{2}|\\d{2}/\\d{2}/(?:202[3-9]|20[3-9][0-9]|2[1-9][0-9]{2}))$"
+        }
+      },
+      "archiveWhole": true,
+      "archiveList": true
+    },
+    {
+      "name": "motorista_detalhe",
+      "path": "/mobile/motoristas/json/acha.php",
+      "format": "json",
+      "query": {
+        "pessoa": "{documento}"
+      },
+      "split": {
+        "type": "ids",
+        "fromJob": "motoristas",
+        "idField": [
+          "pessoaid",
+          "documento"
+        ],
+        "fields": {
+          "documento": "documento"
+        },
+        "transforms": {
+          "documento": "unpaddedDigits"
+        },
+        "where": {
+          "documento": "\\d"
+        }
+      },
+      "archiveWhole": true
+    },
+    {
+      "name": "veiculo_detalhe",
+      "path": "/mobile/veiculos/json/acha_veiculo.php",
+      "format": "json",
+      "query": {
+        "placa": "{id}"
+      },
+      "split": {
+        "type": "ids",
+        "fromJob": "veiculos",
+        "idField": "placa"
+      },
+      "archiveWhole": true
+    },
+    {
+      "name": "vendedor_detalhe",
+      "path": "/mobile/vendedores/json/acha.php",
+      "format": "json",
+      "query": {
+        "codven": "{id}"
+      },
+      "split": {
+        "type": "ids",
+        "fromJob": "vendedores",
+        "idField": "codven"
+      },
+      "archiveWhole": true
+    },
+    {
+      "name": "cat_situacoes",
+      "path": "/mobile/clientes/json/situacoes.php",
+      "format": "json",
+      "archiveWhole": true,
+      "archiveList": true,
+      "archiveFileKey": "all"
+    },
+    {
+      "name": "cat_pagamentos",
+      "path": "/mobile/clientes/json/pagamentos.php",
+      "format": "json",
+      "archiveWhole": true,
+      "archiveList": true,
+      "archiveFileKey": "all"
+    },
+    {
+      "name": "cat_atividades",
+      "path": "/mobile/clientes/json/atividades.php",
+      "format": "json",
+      "archiveWhole": true,
+      "archiveList": true,
+      "archiveFileKey": "all"
+    },
+    {
+      "name": "cat_ocorrencias",
+      "path": "/mobile/pedidos/json/ocorrencias.php",
+      "format": "json",
+      "archiveWhole": true,
+      "archiveList": true,
+      "archiveFileKey": "all"
+    },
+    {
+      "name": "cat_relacoes",
+      "path": "/mobile/pessoas/json/relactots.php",
+      "format": "json",
+      "archiveWhole": true,
+      "archiveList": true,
+      "archiveFileKey": "all"
+    },
+    {
+      "name": "cat_tipos_veiculo",
+      "path": "/mobile/veiculos/json/selecao_tipvei.php",
+      "format": "json",
+      "archiveWhole": true,
+      "archiveList": true,
+      "archiveFileKey": "all"
+    },
+    {
+      "name": "usuarios",
+      "path": "/mobile/usuarios/json/lista.php",
+      "format": "json",
+      "metaKey": "totregs",
+      "query": {
+        "empresa": "{\"codigo\":\"*\"}",
+        "liberado": "*",
+        "pessoa": "",
+        "nroLinhas": "500"
+      }
+    },
+    {
+      "name": "agentes",
+      "path": "/mobile/agentes/json/lista.php",
+      "format": "json",
+      "metaKey": "totregs"
     }
   ]
 }

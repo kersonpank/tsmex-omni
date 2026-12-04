@@ -14,7 +14,7 @@
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import prisma from '../lib/prisma.js';
-import { archiveLegacyRows, legacyArchiveSummary, parseLegacyExport } from '../services/legacyImport/legacyArchive.js';
+import { archiveLegacyRows, legacyArchiveSummary, parseLegacyExport, protectsLegacyCredentials } from '../services/legacyImport/legacyArchive.js';
 import { legacyIdFromFileName } from '../services/legacyImport/fileName.js';
 
 function arg(name: string): string | undefined {
@@ -37,7 +37,10 @@ async function main() {
     const [entity, target] = process.argv.slice(2);
     if (!entity || !target || entity.startsWith('--')) throw new Error('uso: importLegacyArchive.js <tipo> <arquivo-ou-pasta> [--whole] [--key coluna] [--collection caminho] [--format csv|json]');
     const format = arg('--format') as 'csv' | 'json' | undefined;
+    const redact = protectsLegacyCredentials(entity);
     const whole = process.argv.includes('--whole');
+    const wholeList = process.argv.includes('--whole-list');
+    const wholeKey = arg('--whole-key');
     const idField = arg('--id-from-filename');
     const totals = { created: 0, updated: 0, unchanged: 0, total: 0 };
     // O legado responde "Nao foi possivel…" ou corpo vazio quando o item não tem detalhe: isso não é
@@ -49,12 +52,12 @@ async function main() {
         const fileName = path.basename(file);
         let rows;
         try {
-            rows = text.trim() === '' || (whole && /^\[\s*\]$/.test(text.trim())) ? [] : parseLegacyExport(text, { format, collection: arg('--collection') ?? null, whole });
+            rows = text.trim() === '' || (whole && !wholeList && /^\[\s*\]$/.test(text.trim())) ? [] : parseLegacyExport(text, { format, collection: arg('--collection') ?? null, whole, wholeList });
         } catch (error) {
-            ignored.push(`${fileName} (${error instanceof Error ? error.message.slice(0, 80) : 'ilegível'})`);
+            ignored.push(`${fileName} (${!redact && error instanceof Error ? error.message.slice(0, 80) : 'ilegível'})`);
             continue;
         }
-        const id = whole || idField ? legacyIdFromFileName(fileName) : undefined;
+        const id = whole || idField ? wholeKey ?? legacyIdFromFileName(fileName) : undefined;
         if (whole && !id) throw new Error(`ID do detalhe ausente no nome do arquivo: ${fileName}`);
         // Detalhe baixado por id (ex.: MDF-e da viagem 14622 → id-14622.json): grava o id de origem em
         // cada linha, senão a linha perde a ligação com a viagem/pedido a que pertence.

@@ -6,6 +6,10 @@ import { promoteDrivers, promotePersons, promoteVehicles } from './masterData.js
 import { promoteOrders, promoteTsmClients, raiseLegacyOrderSequence } from './orders.js';
 import { promoteClientTables, promoteGeneralTables, promoteRoutes } from './pricing.js';
 import { promoteTrips } from './trips.js';
+import { promoteRegistryCatalogs } from './registryCatalogs.js';
+import { promoteCustomerDetails, promoteSellerDetails } from './registryCustomers.js';
+import { promoteDriverDetails, promoteVehicleDetails } from './registryFleet.js';
+import { promoteLegacyUsers, promotePersonDetails } from './registryPeople.js';
 import { newContext, type PromotionHandler, type PromotionOptions, type PromotionOutcome } from './types.js';
 
 /**
@@ -29,6 +33,13 @@ export const PROMOTION_STEPS: PromotionStep[] = [
     { name: 'tabelas_clientes', source: 'tabelas_clientes', run: promoteClientTables },
     { name: 'contatos', source: 'cotacoes', run: promoteQuoteContacts },
     { name: 'vendedores', source: 'vendedores', run: promoteSellerEmails },
+    { name: 'catalogos', source: 'cat_*', run: promoteRegistryCatalogs },
+    { name: 'pessoas_detalhe', source: 'pessoa_detalhe', run: promotePersonDetails },
+    { name: 'vendedores_detalhe', source: 'vendedor_detalhe', run: promoteSellerDetails },
+    { name: 'clientes_detalhe', source: 'cliente_detalhe, cliente_vinculos', run: promoteCustomerDetails },
+    { name: 'motoristas_detalhe', source: 'motorista_detalhe', run: promoteDriverDetails },
+    { name: 'veiculos_detalhe', source: 'veiculo_detalhe', run: promoteVehicleDetails },
+    { name: 'usuarios', source: 'usuarios', run: promoteLegacyUsers },
     { name: 'clientes_tsm', source: 'pedidos', run: promoteTsmClients },
     { name: 'pedidos', source: 'pedidos', run: promoteOrders },
     { name: 'ctes', source: 'ctes', run: promoteCtes },
@@ -47,7 +58,7 @@ export function selectSteps(only?: string[]): PromotionStep[] {
     const known = new Set(PROMOTION_STEPS.map((s) => s.name));
     const unknown = only.filter((n) => !known.has(n) && !NOT_PROMOTED[n]);
     if (unknown.length) throw new Error(`Etapa(s) desconhecida(s): ${unknown.join(', ')}. Válidas: ${[...known].join(', ')}.`);
-    return PROMOTION_STEPS.filter((s) => only.includes(s.name));
+    return PROMOTION_STEPS.filter((s) => only.includes(s.name) || (s.name === 'vendedores_detalhe' && only.includes('vendedores')));
 }
 
 export async function promoteLegacyArchive(options: PromotionOptions & { only?: string[] }): Promise<{ outcomes: PromotionOutcome[]; skipped: Array<{ entity: string; reason: string }> }> {
