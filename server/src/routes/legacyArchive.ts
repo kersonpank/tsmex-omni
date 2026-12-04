@@ -5,6 +5,7 @@ import prisma from '../lib/prisma.js';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { archiveLegacyRows, legacyArchiveSummary, parseLegacyExport, searchLegacyArchive } from '../services/legacyImport/legacyArchive.js';
+import { buildLegacyDossier, legacyFacets } from '../services/legacyImport/legacyDossier.js';
 
 /** Arquivo do sistema legado (histórico completo exportado de lá). Só ADMIN. Montado em /api/legacy-archive. */
 const router = Router();
@@ -13,6 +14,31 @@ router.use(authenticate, authorize('ADMIN'));
 router.get('/summary', async (_req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         res.json({ success: true, data: await legacyArchiveSummary() });
+    } catch (error) {
+        next(error);
+    }
+});
+
+const dossierSchema = z.object({
+    kind: z.enum(['pedido', 'viagem', 'cte']),
+    key: z.string().regex(/^[0-9A-Za-z._-]{1,60}$/),
+});
+
+router.get('/dossier/:kind/:key', async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { kind, key } = dossierSchema.parse(req.params);
+        res.json({ success: true, data: await buildLegacyDossier(kind, key) });
+    } catch (error) {
+        next(error);
+    }
+});
+
+const facetsSchema = z.object({ q: z.string().max(120).trim().min(2) });
+
+router.get('/facets', async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { q } = facetsSchema.parse(req.query);
+        res.json({ success: true, data: await legacyFacets(q) });
     } catch (error) {
         next(error);
     }

@@ -4,6 +4,9 @@ import { relative } from '../../lib/format';
 import { invalidate, useResource } from '../../lib/resource';
 import { Button, EmptyState, Field, Loadable, Panel, Pill, SelectInput, Skeleton, TextInput } from '../../ui/kit';
 import { useAction } from '../../ui/overlay';
+import { LegacyDossierDrawer, type DossierTarget } from './legacy/LegacyDossierDrawer';
+import { LegacyRecordView } from './legacy/LegacyRecordView';
+import { DOSSIER_ENTITIES, summarizeLegacy } from './legacy/legacyLabels';
 
 function readText(file: File): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -13,14 +16,6 @@ function readText(file: File): Promise<string> {
         reader.readAsText(file, 'utf-8');
     });
 }
-
-/** Resumo de uma linha do legado: os primeiros campos preenchidos, para reconhecer o registro. */
-const preview = (data: Record<string, unknown>) =>
-    Object.entries(data)
-        .filter(([, v]) => v !== null && v !== '' && typeof v !== 'object')
-        .slice(0, 6)
-        .map(([k, v]) => `${k}: ${String(v).slice(0, 40)}`)
-        .join(' · ');
 
 /**
  * Histórico do sistema legado: tudo que foi exportado de lá (pessoas, pedidos, viagens, CT-e,
@@ -32,6 +27,7 @@ export const LegacyArchivePanel: React.FC = () => {
     const [q, setQ] = useState('');
     const [query, setQuery] = useState({ entity: '', q: '' });
     const [open, setOpen] = useState<string | null>(null);
+    const [dossier, setDossier] = useState<DossierTarget | null>(null);
     const [importEntity, setImportEntity] = useState('');
     const [result, setResult] = useState<string | null>(null);
     const { busy, run } = useAction();
@@ -88,12 +84,15 @@ export const LegacyArchivePanel: React.FC = () => {
                     <ul>
                         {results.data.rows.map((r: LegacyArchiveRow) => (
                             <li key={r.id} className="gx-hair-b py-2.5 last:border-b-0">
-                                <button type="button" className="w-full text-left" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
-                                    <span className="font-semibold">{r.entity} {r.legacyKey.startsWith('h:') ? '' : r.legacyKey}</span>
-                                    {r.revisions > 0 ? <span className="gx-muted ml-2 text-[12px]">{r.revisions} alteração(ões)</span> : null}
-                                    <span className="gx-muted block truncate text-[12.5px]">{preview(r.data)}</span>
-                                </button>
-                                {open === r.id ? <pre className="gx-inset mt-2 max-h-80 overflow-auto p-3 text-[12px]">{JSON.stringify(r.data, null, 2)}</pre> : null}
+                                <div className="flex items-start gap-3">
+                                    <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setOpen(open === r.id ? null : r.id)} aria-expanded={open === r.id}>
+                                        <span className="font-semibold">{r.entity} {r.legacyKey.startsWith('h:') ? '' : r.legacyKey}</span>
+                                        {r.revisions > 0 ? <span className="gx-muted ml-2 text-[12px]">{r.revisions} alteração(ões)</span> : null}
+                                        <span className="gx-muted block truncate text-[12.5px]">{summarizeLegacy(r.data)}</span>
+                                    </button>
+                                    {DOSSIER_ENTITIES[r.entity] ? <Button size="sm" onClick={() => setDossier({ kind: DOSSIER_ENTITIES[r.entity], key: r.legacyKey })}>Abrir</Button> : null}
+                                </div>
+                                {open === r.id ? <div className="gx-inset mt-2 max-h-96 overflow-auto p-3"><LegacyRecordView data={r.data} /></div> : null}
                             </li>
                         ))}
                     </ul>
@@ -110,6 +109,7 @@ export const LegacyArchivePanel: React.FC = () => {
                 </label>
             </div>
             {result ? <p className="mt-2 text-[13.5px]">{result}</p> : null}
+            {dossier ? <LegacyDossierDrawer target={dossier} onClose={() => setDossier(null)} /> : null}
         </Panel>
     );
 };

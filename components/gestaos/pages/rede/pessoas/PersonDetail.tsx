@@ -4,6 +4,7 @@ import type { Person } from '../../../../../types/index';
 import { personRoleLabels } from '../../../lib/redeCadastro';
 import { formatCnpjCpf, formatCep } from '../../../ui/form';
 import { Button, Kv, Pill } from '../../../ui/kit';
+import { LegacyHistorySection } from '../../sistema/legacy/LegacyHistorySection';
 import { PersonContacts } from './PersonContacts';
 
 export type PersonRole = 'cliente' | 'motorista' | 'operador' | 'emissor';
@@ -56,6 +57,8 @@ export const PersonDetail: React.FC<{ person: Person; onEdit: () => void; onRole
             </section>
 
             <PersonContacts personId={person.id} />
+
+            <LegacyHistorySection document={person.document} />
         </div>
     );
 };

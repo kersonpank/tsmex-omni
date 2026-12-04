@@ -6,6 +6,7 @@ import { invalidate } from '../../../lib/resource';
 import { FormFooter, FormGrid, FULL_ROW, formatCnpjCpf, useForm } from '../../../ui/form';
 import { Button, Field, Kv, TextInput } from '../../../ui/kit';
 import { Drawer, useAction } from '../../../ui/overlay';
+import { LegacyHistorySection } from '../../sistema/legacy/LegacyHistorySection';
 
 export type ClientRow = Client & { user?: { email?: string; active?: boolean } | null; _count?: { demands?: number; pricingTables?: number } };
 
@@ -41,6 +42,7 @@ export const ClientDrawer: React.FC<{ client: ClientRow; onOpenPerson: (personId
                     <Kv label="Tabelas de preço" value={client._count?.pricingTables ?? '—'} />
                     {client.personId ? <div><Button size="sm" onClick={() => onOpenPerson(client.personId!)}>Abrir a pessoa (dados fiscais e endereço)</Button></div> : null}
                 </div>
+                <LegacyHistorySection document={client.document} />
                 <FormGrid>
                     <Field label="Nome do contato" error={errors.contactName}><TextInput value={values.contactName} onChange={(e) => set('contactName', e.target.value)} /></Field>
                     <Field label="Telefone" error={errors.phone}><TextInput inputMode="tel" value={formatPhone(values.phone)} onChange={(e) => set('phone', e.target.value.replace(/\D/g, '').slice(0, 11))} /></Field>

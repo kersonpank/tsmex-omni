@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { externalFiscalApi, type EmitterNumberingStatus, type ExternalFiscalDocumentRow, type NumberingSeriesRow } from '../../../../lib/api';
 import { invalidate, useResource } from '../../lib/resource';
 import { formatCnpjCpf } from '../../ui/form';
-import { Button, EmptyState, Field, Loadable, Panel, Pill, Skeleton, TextInput } from '../../ui/kit';
+import { Button, EmptyState, Field, Loadable, Panel, Pill, SelectInput, Skeleton, TextInput } from '../../ui/kit';
 import { useAction } from '../../ui/overlay';
 
 const MODEL_LABEL = { CTE: 'CT-e', MDFE: 'MDF-e' } as const;
@@ -96,17 +96,25 @@ async function readFiles(files: FileList): Promise<Array<{ name: string; xml: st
 }
 
 const BATCH = 50;
+const NO_FILTERS = { q: '', model: '', cnpj: '', from: '', to: '' };
 
 /** Arquivo fiscal externo: XMLs do legado (histórico e contingência). Carga grande: script no servidor. */
 export const ExternalArchivePanel: React.FC = () => {
-    const [q, setQ] = useState('');
-    const [query, setQuery] = useState('');
+    const [filters, setFilters] = useState(NO_FILTERS);
+    const [query, setQuery] = useState(NO_FILTERS);
     const [summary, setSummary] = useState<string | null>(null);
     const { busy, run } = useAction();
     const docs = useResource<{ rows: ExternalFiscalDocumentRow[]; total: number }>(
-        `system:fiscal-external:${query}`,
+        `system:fiscal-external:${JSON.stringify(query)}`,
         async () => {
-            const res = await externalFiscalApi.list({ q: query || undefined, pageSize: 30 });
+            const res = await externalFiscalApi.list({
+                q: query.q || undefined,
+                model: (query.model || undefined) as 'CTE' | 'MDFE' | undefined,
+                emitterCnpj: query.cnpj || undefined,
+                from: query.from ? `${query.from}T00:00:00` : undefined,
+                to: query.to ? `${query.to}T23:59:59` : undefined,
+                pageSize: 30,
+            });
             return { rows: res.data ?? [], total: res.total ?? 0 };
         },
         { staleMs: 10_000 },
@@ -138,6 +146,19 @@ export const ExternalArchivePanel: React.FC = () => {
             URL.revokeObjectURL(url);
         }, { success: 'XML baixado.', error: 'O XML não foi baixado.' });
 
+    const openPdf = (accessKey: string) =>
+        run(`pdf:${accessKey}`, async () => {
+            const tab = window.open('', '_blank');
+            try {
+                const url = (await externalFiscalApi.pdfUrl(accessKey)).data.downloadUrl;
+                if (tab) tab.location.href = url;
+                else window.open(url, '_blank');
+            } catch (error) {
+                tab?.close();
+                throw error;
+            }
+        }, { success: 'PDF aberto.', error: 'O PDF não foi aberto.' });
+
     return (
         <Panel
             title="Arquivo fiscal externo"
@@ -151,9 +172,21 @@ export const ExternalArchivePanel: React.FC = () => {
             }
         >
             {summary ? <p className="mb-3 text-[13.5px]">{summary}</p> : null}
-            <form className="mb-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); setQuery(q.trim()); }}>
-                <Field label="Buscar por chave, número ou CNPJ/CPF de parte" className="flex-1">
-                    <TextInput value={q} onChange={(e) => setQ(e.target.value)} className="gx-mono" />
+            <form className="mb-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setQuery({ ...filters, q: filters.q.trim() }); }}>
+                <Field label="Modelo" className="w-32">
+                    <SelectInput value={filters.model} onChange={(e) => setFilters({ ...filters, model: e.target.value })} aria-label="Modelo">
+                        <option value="">Todos</option>
+                        <option value="CTE">CT-e</option>
+                        <option value="MDFE">MDF-e</option>
+                    </SelectInput>
+                </Field>
+                <Field label="CNPJ do emitente" className="w-44">
+                    <TextInput inputMode="numeric" value={filters.cnpj} onChange={(e) => setFilters({ ...filters, cnpj: e.target.value.replace(/\D/g, '').slice(0, 14) })} className="gx-mono" />
+                </Field>
+                <Field label="Emitido de" className="w-40"><TextInput type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} /></Field>
+                <Field label="Emitido até" className="w-40"><TextInput type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} /></Field>
+                <Field label="Chave (6+ dígitos), número ou CNPJ/CPF de parte" className="min-w-[220px] flex-1">
+                    <TextInput value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} className="gx-mono" />
                 </Field>
                 <Button type="submit" size="sm" className="self-end">Buscar</Button>
             </form>
@@ -169,7 +202,9 @@ export const ExternalArchivePanel: React.FC = () => {
                                     <Pill tone={r.status === 'CANCELLED' ? 'red' : 'neutral'}>{STATUS_LABEL[r.status]}</Pill>
                                     {r.environment === 'HOMOLOGACAO' ? <Pill tone="yellow">Homologação</Pill> : null}
                                     <span className="gx-mono gx-muted min-w-0 flex-1 truncate text-[12px]">{r.accessKey}</span>
+                                    {r.legacyRef ? <span className="gx-muted text-[12px]">Lonngren nº {r.legacyRef.split(':')[1] ?? r.legacyRef}</span> : null}
                                     <Button size="sm" loading={busy === `xml:${r.accessKey}`} onClick={() => void download(r.accessKey)}>XML</Button>
+                                    {r.hasPdf ? <Button size="sm" loading={busy === `pdf:${r.accessKey}`} onClick={() => void openPdf(r.accessKey)}>PDF</Button> : null}
                                 </li>
                             ))}
                         </ul>

@@ -178,14 +178,18 @@ export async function legacyArchiveSummary() {
     return rows.map((r) => ({ entity: r.entity, count: r._count._all, lastImportAt: r._max.updatedAt })).sort((a, b) => a.entity.localeCompare(b.entity));
 }
 
-export async function searchLegacyArchive(params: { entity?: string; q?: string; page?: number; pageSize?: number }) {
-    const page = Math.max(1, params.page ?? 1);
-    const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
+export function legacySearchWhere(params: { entity?: string; q?: string }): Prisma.LegacyRecordWhereInput {
     const terms = (params.q ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
-    const where: Prisma.LegacyRecordWhereInput = {
+    return {
         ...(params.entity ? { entity: normalizeEntity(params.entity) } : {}),
         ...(terms.length ? { AND: terms.map((t) => ({ searchText: { contains: /^[\d./-]+$/.test(t) ? t.replace(/\D/g, '') || t : t } })) } : {}),
     };
+}
+
+export async function searchLegacyArchive(params: { entity?: string; q?: string; page?: number; pageSize?: number }) {
+    const page = Math.max(1, params.page ?? 1);
+    const pageSize = Math.min(200, Math.max(1, params.pageSize ?? 50));
+    const where = legacySearchWhere(params);
     const [total, rows] = await Promise.all([
         prisma.legacyRecord.count({ where }),
         prisma.legacyRecord.findMany({ where, orderBy: [{ entity: 'asc' }, { legacyKey: 'asc' }], skip: (page - 1) * pageSize, take: pageSize, select: { id: true, entity: true, legacyKey: true, data: true, revisions: true, sourceFile: true, updatedAt: true } }),

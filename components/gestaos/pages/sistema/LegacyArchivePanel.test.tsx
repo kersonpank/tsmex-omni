@@ -35,7 +35,10 @@ describe('Histórico do legado', () => {
         expect(screen.getByText('2 alteração(ões)')).toBeInTheDocument();
         expect(calls.find((c) => c.url === '/legacy-archive')?.params).toMatchObject({ entity: 'pedidos' });
         await userEvent.click(screen.getByRole('button', { name: /pedidos 5001/ }));
-        expect(screen.getByText(/"remnom": "TRANSPORTES SÃO JOÃO"/)).toBeInTheDocument();
+        // detalhe legível: rótulo do campo em vez do JSON cru
+        expect(screen.getByText('Remetente')).toBeInTheDocument();
+        expect(screen.getAllByText(/TRANSPORTES SÃO JOÃO/).length).toBeGreaterThan(1);
+        expect(screen.getByRole('button', { name: 'Abrir' })).toBeInTheDocument();
     });
 
     it('importa um arquivo com o tipo informado', async () => {
