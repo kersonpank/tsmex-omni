@@ -127,7 +127,7 @@ router.get('/', authenticate, authorize('ADMIN', 'CLIENT'), async (req: AuthRequ
                     }
                 }
             },
-            orderBy: { createdAt: 'desc' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: parseInt(limit as string),
             skip: parseInt(offset as string),
         });
@@ -459,10 +459,10 @@ const receiptSchema = z.object({
 
 router.get('/:id/receipts', authenticate, authorize('ADMIN', 'CLIENT'), async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
-        const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id as string }, select: { total: true, receipts: { orderBy: { receivedAt: 'desc' } } } });
+        const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id as string }, select: { total: true, status: true, legacyRef: true, receipts: { orderBy: { receivedAt: 'desc' } } } });
         if (!invoice) throw new AppError('Fatura não encontrada.', 404);
-        const received = invoice.receipts.filter((item) => !item.reversedAt).reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
-        res.json({ success: true, data: { receipts: invoice.receipts, received: received.toNumber(), balance: new Prisma.Decimal(invoice.total.toFixed(2)).minus(received).toNumber() } });
+        const received = invoice.legacyRef && invoice.status === 'PAID' ? invoice.total : invoice.receipts.filter((item) => !item.reversedAt).reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
+        res.json({ success: true, data: { receipts: invoice.receipts, received: received.toNumber(), balance: invoice.total.minus(received).toNumber() } });
     } catch (error) { next(error); }
 });
 
@@ -472,7 +472,7 @@ router.post('/:id/receipts', authenticate, authorize('ADMIN'), async (req: AuthR
         const input = receiptSchema.parse(req.body);
         const result = await prisma.$transaction(async (tx) => {
             await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${id} FOR UPDATE`;
-            const invoice = await tx.invoice.findUnique({ where: { id }, select: { id: true, total: true, status: true, dueDate: true } });
+            const invoice = await tx.invoice.findUnique({ where: { id }, select: { id: true, total: true, status: true, dueDate: true, legacyRef: true } });
             if (!invoice) throw new AppError('Fatura não encontrada.', 404);
             const previous = await tx.invoiceReceipt.findUnique({ where: { idempotencyKey: input.idempotencyKey } });
             if (previous) {
@@ -480,6 +480,7 @@ router.post('/:id/receipts', authenticate, authorize('ADMIN'), async (req: AuthR
                 return previous;
             }
             if (invoice.status === 'CANCELLED') throw new AppError('Fatura cancelada não pode receber baixa.', 409);
+            if (invoice.legacyRef && invoice.status === 'PAID') throw new AppError('Fatura já paga.', 409);
             const active = await tx.invoiceReceipt.findMany({ where: { invoiceId: id, reversedAt: null }, select: { amount: true } });
             const received = active.reduce((sum, item) => sum.plus(item.amount), new Prisma.Decimal(0));
             const total = invoice.total;

@@ -15,7 +15,11 @@ function reasonKey(detail: string): string {
 
 export function summarize(outcomes: PromotionOutcome[]): EntitySummary[] {
     const byEntity = new Map<string, PromotionOutcome[]>();
-    for (const o of outcomes) byEntity.set(o.entity, [...(byEntity.get(o.entity) ?? []), o]);
+    for (const o of outcomes) {
+        const list = byEntity.get(o.entity);
+        if (list) list.push(o);
+        else byEntity.set(o.entity, [o]);
+    }
     return [...byEntity.entries()].map(([entity, list]) => {
         const counts: Record<PromotionResult, number> = { created: 0, updated: 0, unchanged: 0, rejected: 0 };
         const reasons = new Map<string, { result: PromotionResult; reason: string; count: number }>();
@@ -36,7 +40,7 @@ export function formatSummary(summary: EntitySummary[], topReasons = 6): string 
     const lines: string[] = [];
     for (const s of summary) {
         const c = s.counts;
-        lines.push(`${s.entity}: ${c.created} criados, ${c.updated} preenchidos, ${c.unchanged} iguais, ${c.rejected} recusados`);
+        lines.push(`${s.entity}: ${c.created} criados, ${c.updated} atualizados, ${c.unchanged} iguais, ${c.rejected} recusados`);
         for (const r of s.reasons.slice(0, topReasons)) lines.push(`    ${r.count}x [${r.result}] ${r.reason}`);
     }
     return lines.join('\n');

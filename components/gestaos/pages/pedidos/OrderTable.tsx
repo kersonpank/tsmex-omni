@@ -1,7 +1,7 @@
 import React from 'react';
 import type { OrderListItem } from '../../../../types/index';
 import { relative } from '../../lib/format';
-import { orderStatusLabel, orderStatusTone, orderWhere, placeOf } from '../../lib/pedidos';
+import { orderParty, orderStatusLabel, orderStatusTone, orderWhere } from '../../lib/pedidos';
 import { Pill } from '../../ui/kit';
 
 /** Tabela de pedidos: onde está a carga e quem recebe. Clique na linha abre a gaveta. */
@@ -21,8 +21,8 @@ export const OrderTable: React.FC<{ orders: OrderListItem[]; selectedId: string 
             </thead>
             <tbody>
                 {orders.map((order) => {
-                    const origin = placeOf(order.remetentePerson, order.demand?.origin);
-                    const destination = placeOf(order.destinatarioPerson, order.demand?.destination);
+                    const origin = orderParty(order, 'remetente');
+                    const destination = orderParty(order, 'destinatario');
                     const open = () => onOpen(order.id);
                     return (
                         <tr
@@ -43,7 +43,12 @@ export const OrderTable: React.FC<{ orders: OrderListItem[]; selectedId: string 
                             <td className="gx-mono whitespace-nowrap text-[13px]">{order.nfNumber || order.demand?.nfNumber || '—'}</td>
                             <td className="max-w-[220px] truncate">{order.demand?.client?.companyName ?? '—'}</td>
                             <td className="whitespace-nowrap">
-                                <span className="gx-soft">{origin}</span> <span className="gx-muted">→</span> <span className="font-medium">{destination}</span>
+                                <span className="gx-soft">{origin.place}</span> <span className="gx-muted">→</span> <span className="font-medium">{destination.place}</span>
+                                {order.intakeMode === 'LEGADO' && (origin.name || destination.name) ? (
+                                    <div className="gx-muted max-w-[24rem] truncate text-[12px]" title={`${origin.name ?? '—'} → ${destination.name ?? '—'}`}>
+                                        {origin.name ?? '—'} → {destination.name ?? '—'}
+                                    </div>
+                                ) : null}
                             </td>
                             <td className="whitespace-nowrap">{orderWhere(order)}</td>
                             <td>

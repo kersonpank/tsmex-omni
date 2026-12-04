@@ -165,6 +165,7 @@ export async function sweepPendingMdfeAverbacoes(options: { transport?: AtmTrans
         where: {
             documentType: 'MDFE',
             status: 'AUTHORIZED',
+            manifest: { legacyRef: null },
             authorizedAt: { gte: new Date(now.getTime() - MDFE_AVERBACAO_WINDOW_MS) },
             fiscalEmitter: { is: { averbacaoProvider: 'ATM', atmDeclareMdfe: true, atmCode: { not: null }, atmUser: { not: null }, atmPasswordEncrypted: { not: null } } },
             OR: [{ averbacao: { is: null } }, { averbacao: { is: { status: 'PENDING' } } }],

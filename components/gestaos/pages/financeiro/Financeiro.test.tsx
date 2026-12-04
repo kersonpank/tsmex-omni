@@ -18,6 +18,7 @@ const INVOICE = { id: 'inv-1', invoiceNumber: 'F-100', accountId: 'acc-1', accou
 const ACTIVE_RECEIPT = { id: 'rc-1', amount: '100', receivedAt: '2026-11-01T12:00:00.000Z', reference: null, reversedAt: null, reversalReason: null };
 
 let receipts: unknown[] = [];
+let invoices: Array<typeof INVOICE> = [];
 
 function mount(path: string) {
     return render(
@@ -36,6 +37,7 @@ describe('Financeiro: baixa com comprovante e cancelamento', () => {
     beforeEach(() => {
         calls.length = 0;
         receipts = [];
+        invoices = [INVOICE];
         clearResources();
         useAuthStore.setState({ user: { id: 'u1', email: 't@t.com', roles: ['ADMIN'], profile: { admin: { name: 'Admin' } } }, token: 't', isAuthenticated: true, currentRole: 'ADMIN' });
         api.defaults.adapter = async (config) => {
@@ -43,8 +45,14 @@ describe('Financeiro: baixa com comprovante e cancelamento', () => {
             const method = String(config.method);
             calls.push({ method, url, data: config.data ? JSON.parse(String(config.data)) : undefined });
             let data: unknown = ok([]);
-            if (url === '/invoices' && method === 'get') data = ok([INVOICE]);
+            if (url === '/invoices' && method === 'get') {
+                const offset = Number(config.params?.offset ?? 0);
+                const limit = Number(config.params?.limit ?? 100);
+                data = ok(invoices.slice(offset, offset + limit));
+            }
+            else if (/^\/invoices\/[^/]+$/.test(url) && url !== '/invoices/eligible-orders' && method === 'get') data = ok(invoices.find((invoice) => `/invoices/${invoice.id}` === url));
             else if (url === '/invoices/inv-1/receipts' && method === 'get') data = ok({ receipts, received: receipts.length ? 100 : 0, balance: receipts.length ? 400 : 500 });
+            else if (url === '/invoices/leg-101/receipts' && method === 'get') data = ok({ receipts: [], received: 500, balance: 0 });
             else if (url === '/invoices/eligible-orders') return { data: { success: true, data: [], pagination: { total: 0, limit: 200, offset: 0, hasMore: false } }, status: 200, statusText: 'OK', headers: {}, config } as never;
             else if (url === '/dashboard/unbilled-freight') data = ok({ count: 0, totalAmount: 0, oldestDays: 0 });
             else if (url === '/upload') data = ok({ url: 'u', filename: 'c.pdf', storageKey: 'uploads/general/c.pdf' });
@@ -104,5 +112,28 @@ describe('Financeiro: baixa com comprovante e cancelamento', () => {
         const body = calls.find((c) => c.url === '/invoices/inv-1' && c.method === 'patch')?.data;
         expect(body.notes).toBe('Prorrogado a pedido');
         expect(new Date(body.dueDate).getTime()).toBe(new Date('2026-12-20T12:00:00').getTime());
+    });
+
+    it('acessa faturas antigas na página seguinte e mostra saldo zero para as pagas', async () => {
+        invoices = Array.from({ length: 101 }, (_, index) => ({ ...INVOICE, id: `leg-${index + 1}`, invoiceNumber: `LEG-${index + 1}`, status: 'PAID' }));
+        mount('/gestaos/financeiro?aba=receber');
+        expect(await screen.findByRole('button', { name: 'LEG-1' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'LEG-101' })).toBeNull();
+        await userEvent.click(screen.getByRole('button', { name: 'Próxima' }));
+        const oldInvoice = await screen.findByRole('button', { name: 'LEG-101' });
+        const cells = within(oldInvoice.closest('tr')!).getAllByRole('cell');
+        expect(cells[3]).toHaveTextContent(/R\$\s*0,00/);
+        await userEvent.click(screen.getByRole('button', { name: 'Anterior' }));
+        expect(await screen.findByRole('button', { name: 'LEG-1' })).toBeInTheDocument();
+    });
+
+    it('abre uma fatura histórica por link mesmo quando ela está fora da primeira página', async () => {
+        invoices = Array.from({ length: 101 }, (_, index) => ({ ...INVOICE, id: `leg-${index + 1}`, invoiceNumber: `LEG-${index + 1}`, status: 'PAID' }));
+        mount('/gestaos/financeiro?aba=receber&fatura=leg-101');
+        const drawer = await screen.findByRole('dialog');
+        expect(await within(drawer).findByRole('heading', { name: 'Fatura LEG-101' })).toBeInTheDocument();
+        expect(await within(drawer).findByText(/Cliente Alfa/)).toBeInTheDocument();
+        expect(await within(drawer).findByText('Sem saldo: nada mais a lançar.')).toBeInTheDocument();
+        expect(calls.some((call) => call.url === '/invoices/leg-101' && call.method === 'get')).toBe(true);
     });
 });

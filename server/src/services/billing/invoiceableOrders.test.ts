@@ -29,6 +29,25 @@ describe('payerPersonIdOfOrder', () => {
 });
 
 describe('listInvoiceableOrders', () => {
+    it('usa a mesma exclusão de legados na lista e no indicador do painel, com reabertura explícita', async () => {
+        const filters: unknown[] = [];
+        const db = {
+            order: {
+                count: async ({ where }: { where: unknown }) => { filters.push(where); return 0; },
+                findMany: async ({ where }: { where: unknown }) => { filters.push(where); return []; },
+            },
+        };
+        const testDb = db as unknown as Parameters<typeof listInvoiceableOrders>[1];
+        await listInvoiceableOrders({ limit: 10, offset: 0 }, testDb);
+        await summarizeUnbilledFreight(testDb);
+        assert.equal(filters.length, 3);
+        assert.equal(filters[0], filters[1]);
+        assert.equal(filters[0], filters[2]);
+        assert.deepEqual((filters[0] as { OR: unknown[] }).OR, [
+            { intakeMode: null }, { intakeMode: { not: 'LEGADO' } }, { legadoPendenteFaturar: true },
+        ]);
+    });
+
     it('devolve faturáveis e pagador-sem-conta, valor com 2 casas, do mais antigo ao mais novo, com total', async () => {
         let findArgs: any;
         const db: any = {

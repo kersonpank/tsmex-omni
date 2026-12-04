@@ -34,5 +34,5 @@ function makeHandler(entity: string, kind: MasterDataKind, adapt: Adapter, plan?
 }
 
 export const promotePersons = makeHandler('pessoas', 'persons', personRow, (ctx, key) => ctx.plannedPersons.add(key));
-export const promoteDrivers = makeHandler('motoristas', 'drivers', driverRow);
-export const promoteVehicles = makeHandler('veiculos', 'vehicles', vehicleRow);
+export const promoteDrivers = makeHandler('motoristas', 'drivers', driverRow, (ctx, key) => ctx.plannedDrivers.add(key));
+export const promoteVehicles = makeHandler('veiculos', 'vehicles', vehicleRow, (ctx, key) => ctx.plannedVehicles.add(key));

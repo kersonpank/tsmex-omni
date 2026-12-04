@@ -15,7 +15,8 @@ export type DemandSource =
     | 'DFE_ACBR'
     | 'NFE_KEY'
     | 'MANUAL_HUB'
-    | 'DECLARATION';
+    | 'DECLARATION'
+    | 'LEGACY';
 
 export type DemandDocumentType =
     | 'NFE'
@@ -110,6 +111,8 @@ export interface CteAverbacao {
 
 export interface OrderFreightCalculation {
     id: string;
+    legacyRef?: string | null;
+    legacyPdfFileId?: string | null;
     /** Averbação do seguro na AT&M; null = ainda sem tentativa. */
     averbacao?: CteAverbacao | null;
     /** Emitente usa AT&M: mostra o estado e o botão "Averbar". */
@@ -778,6 +781,7 @@ export interface ManifestMarginInfo {
 
 export interface Manifest extends Partial<ManifestMarginInfo> {
     id: string;
+    legacyRef?: string | null;
     ciotSuggestion?: CiotTipoViagemSuggestion;
     vehicleAssignments?: Array<{ slot: number; vehicleUnit: VehicleUnit }>;
     compositionSnapshot?: unknown;
@@ -909,6 +913,7 @@ export interface OrderListItem {
     id: string;
     demandId: string;
     status: OrderStatus;
+    intakeMode?: string | null;
     nfNumber?: string | null;
     origemPrestacao?: string | null;
     fimPrestacao?: string | null;
@@ -928,6 +933,9 @@ export interface OrderListItem {
         cubedWeight?: number | null;
         nfValue?: number;
         units?: number;
+        rawInputData?: {
+            legacyParties?: { remetente?: string | null; destinatario?: string | null };
+        } | null;
         client?: {
             id: string;
             companyName: string;

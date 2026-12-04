@@ -55,26 +55,29 @@ export const promoteClients: PromotionHandler = async (ctx) => {
             }
         }
         const docs = [...units.values()].flat().map((u) => u.doc.document);
-        const existing = new Map((await prisma.accountCompany.findMany({ where: { cnpj: { in: docs } }, select: { cnpj: true, accountId: true } })).map((c) => [c.cnpj, c.accountId]));
+        const existing = new Map((await prisma.accountCompany.findMany({ where: { cnpj: { in: docs } }, select: { cnpj: true, accountId: true, account: { select: { name: true } } } })).map((c) => [c.cnpj, c]));
         const persons = new Map((await prisma.person.findMany({ where: { document: { in: docs } }, select: { document: true, legalName: true, tradeName: true } })).map((p) => [p.document, p]));
 
         const accounts: Array<{ id: string; name: string; accountType: 'COMPANY' | 'INDIVIDUAL'; tags: string[] }> = [];
-        const companies: Array<{ accountId: string; cnpj: string; legalName: string; tradeName: string | null; city: string | null; state: string | null; isPrimary: boolean }> = [];
+        const companies: Array<{ id: string; accountId: string; cnpj: string; legalName: string; tradeName: string | null; city: string | null; state: string | null; isPrimary: boolean }> = [];
 
         for (const [code, list] of units) {
             // Matriz (filial 0001) primeiro e depois por documento: a empresa principal não depende da ordem do banco.
             list.sort((a, b) => Number(b.doc.document.slice(8, 12) === '0001') - Number(a.doc.document.slice(8, 12) === '0001') || a.doc.document.localeCompare(b.doc.document));
-            let accountId = list.map((u) => existing.get(u.doc.document)).find(Boolean) ?? null;
+            const knownCompany = list.map((u) => existing.get(u.doc.document) ?? ctx.plannedAccountCompanies.get(u.doc.document)).find(Boolean);
+            let accountId = knownCompany?.accountId ?? null;
+            let accountName = knownCompany ? ('account' in knownCompany ? knownCompany.account.name : knownCompany.accountName) : '';
             const accountExisted = accountId !== null;
             let added = 0;
             for (const unit of list) {
                 const key = unit.doc.document;
                 const person = persons.get(key);
                 const legalName = unit.name && !/^\d+$/.test(unit.name) ? unit.name : person?.legalName ?? '';
-                if (existing.has(key)) { outcomes.push({ entity: 'clientes', legacyKey: unit.row.legacyKey, key, result: 'unchanged' }); continue; }
+                if (existing.has(key) || ctx.plannedAccountCompanies.has(key)) { outcomes.push({ entity: 'clientes', legacyKey: unit.row.legacyKey, key, result: 'unchanged' }); continue; }
                 if (!legalName) { reject(unit.row, key, 'cliente sem nome no legado e sem pessoa no TSM'); continue; }
                 if (!accountId) {
                     accountId = randomUUID();
+                    accountName = legalName;
                     accounts.push({
                         id: accountId,
                         name: legalName,
@@ -82,7 +85,9 @@ export const promoteClients: PromotionHandler = async (ctx) => {
                         tags: ['legado', `legado:cliente:${code}`, ...statusTags(unit.row.data)],
                     });
                 }
-                companies.push({ accountId, cnpj: key, legalName, tradeName: person?.tradeName ?? null, city: unit.city, state: unit.state, isPrimary: !accountExisted && added === 0 });
+                const company = { id: randomUUID(), accountId, cnpj: key, legalName, tradeName: person?.tradeName ?? null, city: unit.city, state: unit.state, isPrimary: !accountExisted && added === 0 };
+                companies.push(company);
+                if (ctx.dryRun) ctx.plannedAccountCompanies.set(key, { ...company, accountName });
                 added++;
                 ctx.plannedAccounts.add(key);
                 outcomes.push({

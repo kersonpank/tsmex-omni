@@ -1,8 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { invoicesApi } from '../../../../lib/api';
 import { Drawer, useAction } from '../../ui/overlay';
-import { EmptyState, Loadable, Panel, Pill } from '../../ui/kit';
+import { Button, EmptyState, Loadable, Panel, Pill } from '../../ui/kit';
 import { dateFull, money, plural } from '../../lib/format';
 import { INVOICE_STATE_LABEL, invoiceState, type InvoiceState } from '../../lib/financeiro';
 import { invalidate, useResource } from '../../lib/resource';
@@ -15,9 +15,11 @@ const STATE_TONE: Record<InvoiceState, 'neutral' | 'red' | 'royal'> = { PAID: 'n
 
 const invoiceLabel = (invoice: InvoiceRow) => invoice.invoiceNumber ?? invoice.id.slice(0, 8).toUpperCase();
 
-const InvoiceDrawer: React.FC<{ invoice: InvoiceRow | null; invoiceId: string; onClose: () => void }> = ({ invoice, invoiceId, onClose }) => {
+const InvoiceDrawer: React.FC<{ listedInvoice: InvoiceRow | null; invoiceId: string; onClose: () => void }> = ({ listedInvoice, invoiceId, onClose }) => {
     const { busy, run } = useAction();
-    const receipts = useResource(`invoices:receipts:${invoiceId}`, async () => (await invoicesApi.receipts(invoiceId)).data, { staleMs: 5_000 });
+    const detail = useResource<InvoiceRow>(listedInvoice ? null : `invoices:detail:${invoiceId}`, async () => (await invoicesApi.getById(invoiceId)).data);
+    const invoice = listedInvoice ?? detail.data;
+    const receipts = useResource(invoice ? `invoices:receipts:${invoiceId}` : null, async () => (await invoicesApi.receipts(invoiceId)).data, { staleMs: 5_000 });
     const state = invoice ? invoiceState(invoice) : null;
 
     const refresh = () => invalidate('invoices:');
@@ -50,7 +52,7 @@ const InvoiceDrawer: React.FC<{ invoice: InvoiceRow | null; invoiceId: string; o
 
                 {state === 'CANCELLED' ? <p className="gx-soft text-[14px]">Fatura cancelada: não recebe baixa.</p> : null}
 
-                <Loadable state={receipts}>
+                {!invoice ? <Loadable state={detail}>{() => null}</Loadable> : <Loadable state={receipts}>
                     {(data) =>
                         state === 'CANCELLED' ? (
                             <p className="gx-muted text-[14px]">Recebimentos registrados: {data.receipts.length}.</p>
@@ -79,14 +81,15 @@ const InvoiceDrawer: React.FC<{ invoice: InvoiceRow | null; invoiceId: string; o
                             </div>
                         )
                     }
-                </Loadable>
+                </Loadable>}
             </div>
         </Drawer>
     );
 };
 
 export const ReceberTab: React.FC = () => {
-    const { invoices, balances } = useReceivable();
+    const [page, setPage] = useState(0);
+    const { invoices, balances } = useReceivable(page);
     const [params, setParams] = useSearchParams();
     const openId = params.get('fatura');
 
@@ -102,13 +105,13 @@ export const ReceberTab: React.FC = () => {
         );
 
     return (
-        <Panel title="Faturas" hint="Cada baixa e cada estorno é lançado por uma pessoa e fica registrado." mode="manual" count={invoices.data ? plural(invoices.data.length, 'fatura', 'faturas') : null} padded={false}>
+        <Panel title="Faturas" hint="Cada baixa e cada estorno é lançado por uma pessoa e fica registrado." mode="manual" count={invoices.data && page === 0 && !invoices.data.hasMore ? plural(invoices.data.items.length, 'fatura', 'faturas') : null} padded={false}>
             <Loadable
                 state={invoices}
-                isEmpty={(list) => list.length === 0}
+                isEmpty={({ items }) => items.length === 0}
                 empty={<div className="px-5 pb-5"><EmptyState title="Nenhuma fatura ainda." hint="Quando você faturar pedidos na aba A faturar, as faturas aparecem aqui." /></div>}
             >
-                {(list) => (
+                {({ items }) => (
                     <div className="gx-scroll-x px-2">
                         <table className="gx-table">
                             <thead>
@@ -122,7 +125,7 @@ export const ReceberTab: React.FC = () => {
                                 </tr>
                             </thead>
                             <tbody>
-                                {list.map((invoice) => {
+                                {items.map((invoice) => {
                                     const state = invoiceState(invoice);
                                     const balance = balances?.[invoice.id];
                                     return (
@@ -135,7 +138,7 @@ export const ReceberTab: React.FC = () => {
                                             </td>
                                             <td>{invoice.account?.name ?? invoice.accountId.slice(0, 8)}</td>
                                             <td className="gx-num text-right">{money(invoice.total ?? invoice.subtotal)}</td>
-                                            <td className="gx-num text-right">{state === 'PAID' || state === 'CANCELLED' ? '—' : balance != null ? money(balance) : '…'}</td>
+                                            <td className="gx-num text-right">{state === 'PAID' ? money(0) : state === 'CANCELLED' ? '—' : balance != null ? money(balance) : '…'}</td>
                                             <td className={state === 'OVERDUE' ? 'gx-red-text' : ''}>{dateFull(invoice.dueDate)}</td>
                                             <td>
                                                 <Pill tone={STATE_TONE[state]} dot={state === 'OVERDUE'}>
@@ -150,7 +153,14 @@ export const ReceberTab: React.FC = () => {
                     </div>
                 )}
             </Loadable>
-            {openId ? <InvoiceDrawer key={openId} invoiceId={openId} invoice={invoices.data?.find((invoice) => invoice.id === openId) ?? null} onClose={() => select(null)} /> : null}
+            {page > 0 || invoices.data?.hasMore ? (
+                <nav aria-label="Páginas de faturas" className="flex items-center justify-end gap-3 p-4">
+                    <Button size="sm" variant="ghost" disabled={page === 0} onClick={() => setPage(page - 1)}>Anterior</Button>
+                    <span className="gx-muted text-[13px]">Página {page + 1}</span>
+                    <Button size="sm" variant="soft" disabled={!invoices.data?.hasMore} onClick={() => setPage(page + 1)}>Próxima</Button>
+                </nav>
+            ) : null}
+            {openId ? <InvoiceDrawer key={openId} invoiceId={openId} listedInvoice={invoices.data?.items.find((invoice) => invoice.id === openId) ?? null} onClose={() => select(null)} /> : null}
         </Panel>
     );
 };

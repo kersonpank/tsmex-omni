@@ -28,8 +28,8 @@ export function routeLabel(trip: Pick<Manifest, 'origin' | 'destination' | 'orig
     return `${trip.originCity || cityOnly(trip.origin)} → ${trip.destinationCity || cityOnly(trip.destination)}`;
 }
 
-export function tripCode(trip: Pick<Manifest, 'id'>): string {
-    return shortId(trip.id);
+export function tripCode(trip: Pick<Manifest, 'id' | 'legacyRef'>): string {
+    return /^legado:viagem:(.+)$/.exec(trip.legacyRef ?? '')?.[1] ?? shortId(trip.id);
 }
 
 export function carrierLabel(trip: Pick<Manifest, 'link' | 'hub'>): string {

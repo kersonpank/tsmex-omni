@@ -12,6 +12,7 @@ import { invalidate, useResource } from '../../../lib/resource';
 import { Button, ErrorState, Kv, ModeBadge, Skeleton } from '../../../ui/kit';
 import { FreightDocuments } from './FreightDocuments';
 import { FreightEmitter, type PrintRequest } from './FreightEmitter';
+export { LegacyFreightSection } from './LegacyFreightSection';
 
 const POLL_MS = 4000;
 

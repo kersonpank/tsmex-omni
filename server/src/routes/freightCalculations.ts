@@ -346,9 +346,18 @@ router.get('/', authenticate, authorize('ADMIN', 'HUB'), async (req: AuthRequest
             orderBy: { createdAt: 'asc' },
         });
 
+        const fiscalRefs = calcs.flatMap((calc) => calc.legacyRef?.startsWith('legado:cte:') ? [calc.legacyRef.slice('legado:'.length)] : []);
+        const pdfs = fiscalRefs.length ? await prisma.legacyFile.findMany({
+            where: { kind: 'pdf', ref: { in: fiscalRefs } },
+            orderBy: [{ entity: 'asc' }, { legacyKey: 'asc' }],
+            select: { id: true, ref: true },
+        }) : [];
+        const pdfByRef = new Map(pdfs.reverse().map((pdf) => [pdf.ref, pdf.id]));
+
         // `averbacao` resumida (sem o corpo bruto da AT&M) + `averbacaoRequired` para o botão "Averbar".
         const data = calcs.map(({ cargoAverbacao, ...calc }) => ({
             ...calc,
+            ...(calc.legacyRef ? { legacyPdfFileId: pdfByRef.get(calc.legacyRef.slice('legado:'.length)) ?? null } : {}),
             averbacao: summarizeAverbacao(cargoAverbacao),
             averbacaoRequired: averbacaoRequiredFor(calc),
         }));

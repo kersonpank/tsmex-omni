@@ -911,6 +911,7 @@ enum DemandSource {
   NFE_KEY // Chave NF escaneada/digitada
   MANUAL_HUB // Entrada manual no Hub
   DECLARATION // Declaração de conteúdo
+  LEGACY // Histórico promovido do Lonngren
 }
 
 enum DemandDocumentType {
@@ -963,6 +964,7 @@ enum ManifestTripType {
 
 model Manifest {
   id String @id @default(uuid())
+  legacyRef String? @unique
 
   // Trip classification
   tripType  ManifestTripType @default(TRANSFER)
@@ -1875,9 +1877,10 @@ model Order {
   currentHubId String?
   currentHub   Hub?    @relation(fields: [currentHubId], references: [id], onDelete: SetNull)
 
-  // Modalidade e hub da primeira entrada informados pelo operador. Nulo em pedidos legados.
+  // Modalidade e hub da primeira entrada. O histórico do Lonngren usa LEGADO.
   intakeMode  String?
   intakeHubId String?
+  legadoPendenteFaturar Boolean @default(false)
 
   // Status do pedido
   status OrderStatus @default(PENDING)
@@ -2053,6 +2056,7 @@ enum FreightCalcStatus {
 
 model OrderFreightCalculation {
   id      String @id @default(uuid())
+  legacyRef String? @unique
   orderId String
   order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
@@ -2169,6 +2173,7 @@ model NfSpecies {
 
 model Invoice {
   id String @id @default(uuid())
+  legacyRef String? @unique
 
   // Número da fatura
   invoiceNumber String @unique // Ex: "FAT-2026-001"

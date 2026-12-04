@@ -1,7 +1,7 @@
 /**
  * Tipos da promoção do arquivo do legado (LegacyRecord) para entidades reais do TSM.
- * A promoção é idempotente: identidade pela chave natural (CNPJ/CPF, placa), só preenche lacunas
- * e nunca sobrescreve campo já preenchido no TSM.
+ * Os cadastros preenchem lacunas pela chave natural. O histórico tem identidade própria e acompanha
+ * as revisões do arquivo do legado.
  */
 export type PromotionResult = 'created' | 'updated' | 'unchanged' | 'rejected';
 
@@ -24,19 +24,92 @@ export interface LegacySourceRow {
     data: Record<string, unknown>;
 }
 
+export interface PromotedOrder {
+    orderId: string;
+    demandId: string;
+    accountId: string | null;
+}
+
+export interface PlannedAccountCompany {
+    id: string;
+    accountId: string;
+    accountName: string;
+    legalName: string;
+    tradeName: string | null;
+    city: string | null;
+    state: string | null;
+    isPrimary: boolean;
+}
+
+export interface PromotionOptions {
+    dryRun: boolean;
+    from?: string;
+    hubMap?: Readonly<Record<string, string>>;
+    log?: (message: string) => void;
+    now?: Date;
+}
+
 /**
  * Contexto compartilhado entre as etapas. No dry-run nada é gravado; os conjuntos `planned*` guardam
  * o que as etapas anteriores CRIARIAM, para a etapa seguinte não recusar a linha por dependência.
  */
 export interface PromotionContext {
     dryRun: boolean;
+    from: Date;
+    until: Date;
+    now: Date;
+    hubMap: Readonly<Record<string, string>>;
     plannedPersons: Set<string>;
     plannedAccounts: Set<string>;
+    plannedDrivers: Set<string>;
+    plannedVehicles: Set<string>;
+    plannedAccountCompanies: Map<string, PlannedAccountCompany>;
+    plannedClients: Map<string, string>;
+    plannedOrders: Map<string, PromotedOrder>;
+    maxLegacyOrderNumber: number;
     log: (message: string) => void;
 }
 
 export type PromotionHandler = (ctx: PromotionContext) => Promise<PromotionOutcome[]>;
 
-export function newContext(options: { dryRun: boolean; log?: (m: string) => void }): PromotionContext {
-    return { dryRun: options.dryRun, plannedPersons: new Set(), plannedAccounts: new Set(), log: options.log ?? (() => undefined) };
+export const DEFAULT_HUB_MAP: Readonly<Record<string, string>> = {
+    GRU: 'SP-GRU', SP: 'SP-GRU', SP1: 'SP-GRU', MIN: 'SP-GRU',
+    SMA: 'SM-MA', SM: 'SM-MA', SM1: 'SM-MA', SL: 'SLZ-MA', IZ: 'IMP-MA',
+};
+
+export function parseHubMap(value: string): Record<string, string> {
+    const result: Record<string, string> = {};
+    for (const pair of value.split(',')) {
+        const match = /^([A-Z0-9-]+)\s*=\s*([A-Z0-9-]+)$/i.exec(pair.trim());
+        if (!match) throw new Error('Mapa de hubs inválido. Use --hub-map EMPRESA=CODIGO-HUB,EMPRESA2=CODIGO-HUB.');
+        const [, company, hub] = match.map((part) => part.toUpperCase());
+        if (Object.hasOwn(result, company)) throw new Error(`Empresa ${company} repetida no mapa de hubs.`);
+        result[company] = hub;
+    }
+    return result;
+}
+
+export function newContext(options: PromotionOptions): PromotionContext {
+    const fromText = options.from ?? '2023-01-01';
+    const from = new Date(`${fromText}T00:00:00-03:00`);
+    const until = new Date('2027-01-01T00:00:00-03:00');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fromText) || !Number.isFinite(from.getTime()) || from.toISOString().slice(0, 10) !== fromText || from >= until) {
+        throw new Error('Data inicial inválida. Use --from AAAA-MM-DD anterior a 2027-01-01.');
+    }
+    return {
+        dryRun: options.dryRun,
+        from,
+        until,
+        now: options.now ?? new Date(),
+        hubMap: options.hubMap ?? DEFAULT_HUB_MAP,
+        plannedPersons: new Set(),
+        plannedAccounts: new Set(),
+        plannedDrivers: new Set(),
+        plannedVehicles: new Set(),
+        plannedAccountCompanies: new Map(),
+        plannedClients: new Map(),
+        plannedOrders: new Map(),
+        maxLegacyOrderNumber: 0,
+        log: options.log ?? (() => undefined),
+    };
 }
