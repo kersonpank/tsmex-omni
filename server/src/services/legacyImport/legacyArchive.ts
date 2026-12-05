@@ -25,7 +25,8 @@ export interface ArchiveResult {
 const KEY_CANDIDATES = ['id', 'codigo', 'cod', 'numero', 'num', 'nr', 'chave', 'chave_acesso', 'documento', 'cnpj_cpf', 'cpf_cnpj', 'cnpj', 'cpf', 'placa'];
 const CHUNK = 500;
 const registryEntity = /^(?:pessoa_detalhe|cliente_detalhe|cliente_vinculos|motorista_detalhe|veiculo_detalhe|vendedor_detalhe|usuarios|agentes|cat_.+)$/;
-const credentialKey = /senha|password|pass$|token/i;
+// Inclui a senha do FTP de EDI do cliente (`edi_ftp_pw`) e afins: o arquivo do legado nunca guarda credencial.
+const credentialKey = /senha|password|pass$|token|secret|(?:^|_)pw$/i;
 
 export function redactLegacyCredentials(row: LegacyRow): LegacyRow {
     return JSON.parse(JSON.stringify(row, (key, value) => credentialKey.test(key) ? '[removido]' : value)) as LegacyRow;
