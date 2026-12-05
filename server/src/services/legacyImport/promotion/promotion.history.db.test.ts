@@ -230,7 +230,11 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
             { id: 'tsm-prc-native', orderId: seeded.id, eventType: 'NOTE', description: 'Evento do TSM' },
         ] });
         const body = JSON.stringify({
-            evolucao: [{ evolucaoid: '800', pedido: delivered, descricao: 'Entrega confirmada PRC', data: '12/01/2026', ocorrencia: occurrenceCode }],
+            evolucao: [
+                { evolucaoid: '800', pedido: delivered, descricao: 'Entrega confirmada PRC', data: '12/01/2026', ocorrencia: occurrenceCode },
+                // O Lonngren põe a previsão de entrega na mesma lista, sem evolucaoid.
+                { datafmt: '13/01/2026 08:00', observacoes: '', previsao: 'S' },
+            ],
             ocorrencias: [{ codigo: '1', entrega: 'S' }, { codigo: '2', entregue: 'S' }],
         });
         const snapshot = parseLegacyExport(body, { collection: 'evolucao' });
@@ -246,7 +250,7 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
             new Set(['Entrega confirmada PRC', 'Evento do TSM']));
         assert.equal(history.find((event) => event.description === 'Entrega confirmada PRC')?.eventType, 'DELIVERED');
         const removed = await archiveLegacyRows('pedido_evolucao', [], { keyColumn: 'evolucaoid', keyPrefix: delivered, replaceId: { value: delivered, whole: false } });
-        assert.equal(removed.removed, 1);
+        assert.equal(removed.removed, 2); // o evento e a previsão de entrega
         await promoteLegacyArchive({ ...opts, dryRun: false, only: ['pedidos'] });
         assert.equal(await prisma.orderHistory.count({ where: { orderId: seeded.id, id: { startsWith: 'legado:evolucao:' } } }), 0);
         assert.ok(await prisma.orderHistory.findUnique({ where: { id: 'tsm-prc-native' } }));
