@@ -62,6 +62,7 @@ it('bloqueia dados de pagamento ausentes antes de consumir numeração', () => {
 it('prefere Contratante persistido, depois MatrizCNPJ, sem usar CNPJ inválido', () => {
     assert.equal(persistedCiotContratante({ Contratante: { CpfOuCnpj: '12345678901' }, MatrizCNPJ: '12345678000195' }), '12345678901');
     assert.equal(persistedCiotContratante({ MatrizCNPJ: '12345678000195' }), '12345678000195');
+    assert.equal(persistedCiotContratante({ contratante: { documento: '12345678000195' } }), '12345678000195');
     assert.equal(persistedCiotContratante(null), null);
     assert.equal(persistedCiotContratante({ Contratante: { CpfOuCnpj: '123' } }), null);
 });

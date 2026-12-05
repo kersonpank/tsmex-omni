@@ -13,6 +13,7 @@ import {
     CIOT_POLL_ATTEMPTS,
     CIOT_POLL_INTERVAL_MS,
     ciotFixGroup,
+    ciotProviderLabel,
     ciotFixNote,
     ciotStartInPast,
     CIOT_PACKAGING,
@@ -288,6 +289,7 @@ const CiotEditor: React.FC<{
     const startInPast = selectedType !== 'TAC_AGREGADO' && ciotStartInPast(form.dataInicioViagem);
 
     const failed = job && (job.phase === 'FAILED' || job.phase === 'PENDING_RECONCILIATION');
+    const provider = job && job.phase !== 'DONE' ? job.provider : manifest.fiscalEmitter?.ciotProvider;
 
     return (
         <div>
@@ -296,6 +298,7 @@ const CiotEditor: React.FC<{
             {authorized ? (
                 <div>
                     <p className="text-[14px] font-bold text-emerald-700 dark:text-emerald-300">CIOT autorizado{authorized.number ? ` · nº ${authorized.number}` : ''}</p>
+                    {job ? <p className="text-[13px] text-tower-600 dark:text-tower-300">Provedor do CIOT · {ciotProviderLabel(job.provider)}</p> : null}
                     <div className="mt-2">
                         <OsButton full variant="secondary" disabled={busy} onClick={() => void downloadPdf()}>Baixar PDF</OsButton>
                     </div>
@@ -319,7 +322,7 @@ const CiotEditor: React.FC<{
                         <div role="status" className="rounded-xl border border-tower-200 p-3 dark:border-tower-700">
                             <div className="flex items-center justify-between gap-2">
                                 <p className="text-[13px] font-semibold text-tower-800 dark:text-tower-100">
-                                    {jobRunning ? 'CIOT em processamento' : failed ? 'CIOT não concluído' : 'CIOT processado'}
+                                    {jobRunning ? 'CIOT em processamento' : failed ? 'CIOT não concluído' : 'CIOT processado'} · {ciotProviderLabel(job.provider)}
                                 </p>
                                 <OsBadge tone={failed ? 'bad' : job.phase === 'DONE' ? 'ok' : 'warn'}>{job.phase}</OsBadge>
                             </div>
@@ -412,7 +415,7 @@ const CiotEditor: React.FC<{
                         <Field label="Tipo de pagamento">
                             <select value={form.tipoPagamento} onChange={(e) => set('tipoPagamento', e.target.value as CiotFormState['tipoPagamento'])} className={osFieldClass}>
                                 <option value="TransferenciaBancaria">Transferência bancária</option>
-                                <option value="eFRETE">eFRETE</option>
+                                {provider !== 'AILOG' ? <option value="eFRETE">eFRETE</option> : null}
                                 <option value="DepositoAgendado">Depósito agendado</option>
                             </select>
                         </Field>

@@ -43,7 +43,7 @@ function cepOfPersonInCity(person: CepPerson | null | undefined, ibge: string | 
     return cep;
 }
 
-export function resolveCiotRouteCeps(input: CiotRouteCepsInput): { cepOrigem?: string; cepDestino?: string } {
+export function resolveCiotRouteCeps(input: CiotRouteCepsInput, ailog = false): { cepOrigem?: string; cepDestino?: string } {
     const { origin, destination } = manifestRouteCities(input.manifest);
     const sameMunicipality = Boolean(origin.ibge) && origin.ibge === destination.ibge;
 
@@ -64,6 +64,8 @@ export function resolveCiotRouteCeps(input: CiotRouteCepsInput): { cepOrigem?: s
     if (!cepDestino && typed && String(typed.codigoMunicipio ?? '') === destination.ibge) {
         cepDestino = validCep(typed.cep);
     }
+
+    if (ailog) return { cepOrigem: cepOrigem ?? undefined, cepDestino: cepDestino ?? undefined };
 
     if (sameMunicipality && (!cepOrigem || !cepDestino)) {
         const missing = [!cepOrigem ? 'de origem (endereço do hub ou do emitente fiscal)' : null, !cepDestino ? 'de destino (endereço do destinatário)' : null]

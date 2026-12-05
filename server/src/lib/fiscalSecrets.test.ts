@@ -43,4 +43,10 @@ describe('stripFiscalSecrets', () => {
         const filteredEmitter = { id: 'e1', efreteUser: 'emitente' };
         assert.deepEqual(stripFiscalSecrets(response), { fiscalEmitter: filteredEmitter, manifests: [{ fiscalEmitter: filteredEmitter }] });
     });
+    it('remove a chave AILOG de emitentes aninhados e mantém o indicador de configuração', () => {
+        const row = { id: 'e1', hasAilogAccessKey: true, ailogAccessKey: 'segredo', ailogAccessKeyEncrypted: 'v1:segredo' };
+        assert.deepEqual(stripFiscalSecrets({ manifests: [{ fiscalEmitter: row }] }), {
+            manifests: [{ fiscalEmitter: { id: 'e1', hasAilogAccessKey: true } }],
+        });
+    });
 });

@@ -93,6 +93,7 @@ export type FreightCalcStatus =
 export type ManifestFiscalDocType = 'MDFE' | 'CIOT';
 export type ManifestFiscalDocStatus = 'DRAFT' | 'READY' | 'SENT' | 'REJECTED' | 'AUTHORIZED' | 'CLOSED' | 'CANCELLED';
 export type FiscalEnvironment = 'HOMOLOGACAO' | 'PRODUCAO';
+export type CiotProvider = 'EFRETE' | 'AILOG';
 export type FiscalProvider = 'SIMULATED' | 'ACBR' | 'NUVEM_FISCAL' | 'FOCUS_NFE' | 'TECNOSPEED' | 'PLUGNOTAS' | 'OTHER';
 export type FiscalProviderStatus = 'NOT_CONFIGURED' | 'PENDING' | 'READY' | 'ERROR';
 export type FiscalCertificateStatus = 'MISSING' | 'READY' | 'EXPIRED' | 'INVALID';
@@ -228,6 +229,9 @@ export interface FiscalEmitter {
     environment: FiscalEnvironment;
     /** Ambiente e-Frete usado exclusivamente por CIOT. */
     efreteEnvironment: FiscalEnvironment;
+    ciotProvider?: CiotProvider;
+    ailogEnvironment?: FiscalEnvironment;
+    hasAilogAccessKey?: boolean;
     efreteUser?: string | null;
     hasEfretePassword?: boolean;
     provider: FiscalProvider;
@@ -1485,13 +1489,14 @@ export interface ManifestFiscalDocument {
     updatedAt: string;
 }
 
-export type CiotEmissionJobPhase = 'QUEUED' | 'CADASTROS_ENSURING' | 'SUBMITTED' | 'POLLING' | 'DONE' | 'FAILED' | 'PENDING_RECONCILIATION';
+export type CiotEmissionJobPhase = 'QUEUED' | 'CADASTROS_ENSURING' | 'SUBMITTED' | 'POLLING' | 'DOWNLOADING_FILES' | 'DONE' | 'FAILED' | 'PENDING_RECONCILIATION';
 
 export interface CiotEmissionJob {
     id: string;
     manifestId: string;
     idOperacaoCliente: string;
     codigoIdentificacaoOperacao?: string | null;
+    provider?: CiotProvider;
     tipoViagem: CiotTipoViagem;
     phase: CiotEmissionJobPhase;
     attemptCount: number;

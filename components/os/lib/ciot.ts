@@ -1,4 +1,4 @@
-import type { AnttFloor, CiotEmissionJob, CiotRecipientSuggestion, CiotTipoViagem, CiotTipoViagemSuggestion, EmitCiotRequest, Hub, Manifest, ManifestReadiness, Person, PersonPaymentAccount } from '../../../types/index';
+import type { AnttFloor, CiotEmissionJob, CiotProvider, CiotRecipientSuggestion, CiotTipoViagem, CiotTipoViagemSuggestion, EmitCiotRequest, Hub, Manifest, ManifestReadiness, Person, PersonPaymentAccount } from '../../../types/index';
 import { groupIssues, type TripFixGroup } from './trip';
 
 /** Lógica pura do formulário de CIOT do TSM O.S. (sem React, sem rede). */
@@ -446,5 +446,6 @@ export function ciotFixNote(message: string): string | null {
 }
 
 export const CIOT_FINAL_PHASES: ReadonlyArray<CiotEmissionJob['phase']> = ['DONE', 'FAILED', 'PENDING_RECONCILIATION'];
+export const ciotProviderLabel = (provider?: CiotProvider) => provider === 'AILOG' ? 'AILOG' : 'e-Frete';
 export const CIOT_POLL_INTERVAL_MS = 3000;
 export const CIOT_POLL_ATTEMPTS = 20;

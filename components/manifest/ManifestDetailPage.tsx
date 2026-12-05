@@ -5,6 +5,7 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import { useAuthStore } from '../../store/authStore';
 import { mdfeUfRows, printableFiscalDocuments } from '../os/lib/mdfe';
 import { manifestsApi, hubsApi, linksApi, fiscalEmittersApi, vehicleTypesApi, cnpjApi } from '../../lib/api';
+import { ciotProviderLabel } from '../os/lib/ciot';
 import type { Manifest, ResolvedOrderSummary, Hub, Link, FiscalEmitter, Driver, CiotTipoViagemSuggestion, CiotEmissionJob, ManifestJourneyStep, ManifestPlanningAction, ManifestReadiness, VehicleType, ManifestTripType, TripPriceEstimate } from '../../types/index';
 import EmptyState from '../ui/EmptyState';
 import ErrorPanel from '../ui/ErrorPanel';
@@ -398,6 +399,15 @@ const ManifestDetailPage: React.FC = () => {
   };
 
   useEffect(() => { void load(); }, [id]);
+  useEffect(() => {
+    setCiotJobStatus(null);
+    if (!id) return;
+    let active = true;
+    void manifestsApi.ciotStatus(id).then((response) => {
+      if (active) setCiotJobStatus(response.data ?? null);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [id]);
 
   useEffect(() => {
     const attached = Number(searchParams.get('attached') || 0);
@@ -2065,7 +2075,7 @@ const ManifestDetailPage: React.FC = () => {
               <div className="mb-3">
                 <InlineNotice
                   variant={ciotJobStatus.phase === 'FAILED' || ciotJobStatus.phase === 'PENDING_RECONCILIATION' ? 'error' : ciotJobStatus.phase === 'DONE' ? 'success' : 'info'}
-                  message={`Status: ${ciotJobStatus.phase}${ciotJobStatus.lastError ? ' — ' + ciotJobStatus.lastError : ''}`}
+                  message={`CIOT · ${ciotProviderLabel(ciotJobStatus.provider)} · ${ciotJobStatus.phase}${ciotJobStatus.lastError ? ' — ' + ciotJobStatus.lastError : ''}`}
                 />
               </div>
             )}

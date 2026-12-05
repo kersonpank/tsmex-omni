@@ -1,6 +1,6 @@
 /** Faixa própria do TSM para pedidos e minutas (espelha server/src/services/orderNumberFloor.ts). */
 export const TSM_OWN_NUMBER_FLOOR = 1_000_000;
-import type { FiscalEmitter, FiscalEnvironment, FiscalProvider, FiscalTaxRegime, MdfeCargoTotalsSource, Person } from '../../../types/index';
+import type { CiotProvider, FiscalEmitter, FiscalEnvironment, FiscalProvider, FiscalTaxRegime, MdfeCargoTotalsSource, Person } from '../../../types/index';
 import { onlyDigits } from '../ui/form';
 
 /** Formulário do emitente fiscal e regras puras da tela Sistema (mesmo corpo da gestão clássica). */
@@ -26,6 +26,10 @@ export interface EmitterForm {
     lastDceNumber: number;
     lastMinutaNumber: number;
     environment: FiscalEnvironment;
+    ciotProvider: CiotProvider;
+    ailogEnvironment: FiscalEnvironment;
+    ailogAccessKey: string;
+    hasAilogAccessKey: boolean;
     efreteEnvironment: FiscalEnvironment;
     efreteUser: string;
     efretePassword: string;
@@ -72,6 +76,10 @@ export const emptyEmitterForm = (): EmitterForm => ({
     lastDceNumber: 0,
     lastMinutaNumber: TSM_OWN_NUMBER_FLOOR,
     environment: 'HOMOLOGACAO',
+    ciotProvider: 'EFRETE',
+    ailogEnvironment: 'HOMOLOGACAO',
+    ailogAccessKey: '',
+    hasAilogAccessKey: false,
     efreteEnvironment: 'HOMOLOGACAO',
     efreteUser: '',
     efretePassword: '',
@@ -119,6 +127,10 @@ export function emitterToForm(e: FiscalEmitter): EmitterForm {
         lastDceNumber: e.lastDceNumber ?? 0,
         lastMinutaNumber: e.lastMinutaNumber ?? TSM_OWN_NUMBER_FLOOR,
         environment: e.environment,
+        ciotProvider: e.ciotProvider ?? 'EFRETE',
+        ailogEnvironment: e.ailogEnvironment ?? 'HOMOLOGACAO',
+        ailogAccessKey: '',
+        hasAilogAccessKey: Boolean(e.hasAilogAccessKey),
         efreteEnvironment: e.efreteEnvironment ?? 'HOMOLOGACAO',
         efreteUser: e.efreteUser ?? '',
         efretePassword: '',
@@ -169,6 +181,9 @@ export function buildEmitterPayload(form: EmitterForm, person?: Pick<Person, 'tr
         lastDceNumber: nonNegative(form.lastDceNumber),
         lastMinutaNumber: nonNegative(form.lastMinutaNumber),
         environment: form.environment,
+        ciotProvider: form.ciotProvider,
+        ailogEnvironment: form.ailogEnvironment,
+        ...(form.ciotProvider === 'AILOG' && form.ailogAccessKey.trim() ? { ailogAccessKey: form.ailogAccessKey.trim() } : {}),
         efreteEnvironment: form.efreteEnvironment,
         efreteUser: form.efreteUser.trim() || null,
         ...(form.efretePassword.trim() ? { efretePassword: form.efretePassword } : {}),

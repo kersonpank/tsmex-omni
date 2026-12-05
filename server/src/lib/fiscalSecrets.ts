@@ -10,6 +10,8 @@ export const FISCAL_SECRET_KEYS: ReadonlySet<string> = new Set([
     'certificatePasswordEncrypted',
     'efretePassword',
     'efretePasswordEncrypted',
+    'ailogAccessKey',
+    'ailogAccessKeyEncrypted',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

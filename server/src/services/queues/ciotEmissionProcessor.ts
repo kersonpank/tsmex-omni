@@ -10,8 +10,9 @@ import { ensureMotoristaRegistrado, ensureProprietarioRegistrado, ensureVeiculoR
 import { submitCiotToEfrete, consultarStatusCiot, obterCiotPdf } from '../efrete/efreteCiotEmit.js';
 import type { EfreteEmitter } from '../efrete/efreteConfig.js';
 import { getCiotJobEmitterId, resolveCiotFiscalEmitter } from '../efrete/ciotFiscalEmitter.js';
-import { buildCiotPayload } from '../efrete/efreteCiotMapper.js';
-import { buildCiotEmissionInputForJob } from './ciotEmissionJobInput.js';
+import { buildCiotEmissionInputForJob, type StoredCiotRequestData } from './ciotEmissionJobInput.js';
+import { ciotOperationEnvironment, createCiotProvider, type CiotEmitter, type CiotOperation } from '../ciotProvider.js';
+import { AilogApiError } from '../ailog/ailogCiotProvider.js';
 import { uploadBase64Object } from '../../lib/objectStorage.js';
 import type { CiotEmissionJobData } from './ciotEmissionQueue.js';
 
@@ -38,7 +39,8 @@ function isLocalValidationError(err: unknown): boolean {
     if (err instanceof AppError) return err.statusCode < 500;
     if (err instanceof Prisma.PrismaClientKnownRequestError || err instanceof Prisma.PrismaClientInitializationError
         || err instanceof Prisma.PrismaClientUnknownRequestError || err instanceof Prisma.PrismaClientRustPanicError) return false;
-    return err instanceof Error && !(err instanceof EfreteApiError);
+    // Falha do provedor (timeout, 5xx, rejeição) nunca é erro local: a emissão pode ter sido aceita do outro lado.
+    return err instanceof Error && !(err instanceof EfreteApiError) && !(err instanceof AilogApiError);
 }
 
 class LocalInputError extends Error {
@@ -56,7 +58,8 @@ type CiotEmissionJobRecord = Awaited<ReturnType<typeof prisma.ciotEmissionJob.fi
  */
 export interface CiotEmissionProcessorDeps {
     prisma: {
-        ciotEmissionJob: Pick<typeof prisma.ciotEmissionJob, 'findUniqueOrThrow' | 'update'>;
+        ciotEmissionJob: Pick<typeof prisma.ciotEmissionJob, 'findUniqueOrThrow' | 'update'>
+            & Partial<Pick<typeof prisma.ciotEmissionJob, 'updateMany'>>;
         manifest: Pick<typeof prisma.manifest, 'findUniqueOrThrow'>;
         fiscalEmitter: Pick<typeof prisma.fiscalEmitter, 'findUnique' | 'findFirst'>;
         manifestFiscalDocument: Pick<typeof prisma.manifestFiscalDocument, 'create'> & Partial<Pick<typeof prisma.manifestFiscalDocument, 'findFirst' | 'update'>>;
@@ -104,8 +107,12 @@ async function markFailed(
     reason: string,
     rawPayload?: unknown,
     rawResponse?: unknown,
+    releaseAilogSubmission = false,
 ): Promise<void> {
-    await deps.prisma.ciotEmissionJob.update({ where: { id: ciotEmissionJobId }, data: { phase: 'FAILED', lastError: reason } });
+    await deps.prisma.ciotEmissionJob.update({
+        where: { id: ciotEmissionJobId },
+        data: { phase: 'FAILED', lastError: reason, ...(releaseAilogSubmission ? { ailogSubmissionStartedAt: null } : {}) },
+    });
     await deps.prisma.manifestFiscalDocument.create({
         data: {
             manifestId,
@@ -143,12 +150,19 @@ async function pinLegacyCiotEmitter(deps: CiotEmissionProcessorDeps, job: CiotEm
     });
 }
 
-async function archiveCiotPdf(deps: CiotEmissionProcessorDeps, job: CiotEmissionJobRecord, code: string, emitter: EfreteEmitter, authorized?: ManifestFiscalDocument | null, protocol?: string, rawPayload?: unknown, rawResponse?: unknown) {
-    const pdf = await deps.obterCiotPdf(code, emitter);
+function ailogAuditPayload(job: CiotEmissionJobRecord) {
+    const document = (job.requestData as unknown as StoredCiotRequestData).ailogContratanteDocument;
+    return document ? { contratante: { documento: document } } : undefined;
+}
+
+async function archiveCiotPdf(deps: CiotEmissionProcessorDeps, job: CiotEmissionJobRecord, code: string, emitter: CiotEmitter, authorized?: ManifestFiscalDocument | null, protocol?: string, rawPayload?: unknown, rawResponse?: unknown) {
+    const environment = ciotOperationEnvironment(job.provider ?? 'EFRETE', emitter, job.environment);
+    const provider = createCiotProvider(job.provider, emitter, environment, deps);
+    const pdf = await provider.receiptPdf({ codigoIdentificacaoOperacao: code, protocoloServico: protocol });
     const uploaded = await deps.uploadBase64Object({ base64: pdf, fileName: `${code}.pdf`, mimeType: 'application/pdf', keyPrefix: `manifests/${job.manifestId}/ciot` });
     const data = {
         manifestId: job.manifestId, fiscalEmitterId: emitter.id, documentType: 'CIOT' as const, status: 'AUTHORIZED' as const,
-        number: code, protocol, environment: emitter.efreteEnvironment,
+        number: code, protocol, environment,
         rawPayload: rawPayload as object | undefined, rawResponse: rawResponse as object | undefined,
         pdfUrl: `s3:${uploaded.storageKey}`, authorizedAt: new Date(),
     };
@@ -157,12 +171,48 @@ async function archiveCiotPdf(deps: CiotEmissionProcessorDeps, job: CiotEmission
     await deps.prisma.ciotEmissionJob.update({ where: { id: job.id }, data: { phase: 'DONE', attemptCount: 0 } });
 }
 
+async function finishCiot(
+    deps: CiotEmissionProcessorDeps, job: CiotEmissionJobRecord, emitter: CiotEmitter, operation: CiotOperation,
+    rawPayload?: unknown, rawResponse?: unknown,
+) {
+    const { codigoIdentificacaoOperacao, protocoloServico } = operation;
+    const authorized = await deps.prisma.manifestFiscalDocument.findFirst?.({
+        where: { manifestId: job.manifestId, documentType: 'CIOT', status: 'AUTHORIZED', number: codigoIdentificacaoOperacao },
+    });
+    if (authorized?.pdfUrl?.startsWith('s3:')) {
+        await deps.prisma.ciotEmissionJob.update({
+            where: { id: job.id }, data: { phase: 'DONE', codigoIdentificacaoOperacao, attemptCount: 0 },
+        });
+        return;
+    }
+    const environment = ciotOperationEnvironment(job.provider ?? 'EFRETE', emitter, job.environment);
+    await deps.prisma.ciotEmissionJob.update({
+        where: { id: job.id },
+        data: {
+            phase: 'DOWNLOADING_FILES', codigoIdentificacaoOperacao, environment,
+            ...(job.provider === 'AILOG' ? { providerProtocol: protocoloServico } : {}),
+        },
+    });
+    job.phase = 'DOWNLOADING_FILES';
+    job.codigoIdentificacaoOperacao = codigoIdentificacaoOperacao;
+    job.environment = environment;
+    await archiveCiotPdf(deps, job, codigoIdentificacaoOperacao, emitter, authorized, protocoloServico, rawPayload, rawResponse);
+}
+
+async function resolveOperationEmitter(deps: CiotEmissionProcessorDeps, job: CiotEmissionJobRecord, fiscalEmitterId?: string | null) {
+    const manifest = await deps.prisma.manifest.findUniqueOrThrow({
+        where: { id: job.manifestId }, select: { fiscalEmitterId: true, hubId: true },
+    });
+    return resolveCiotFiscalEmitter(manifest, fiscalEmitterId ?? getCiotJobEmitterId(job.requestData), deps.prisma.fiscalEmitter);
+}
+
 export async function processCiotEmissionJob(
     job: Job<CiotEmissionJobData>,
     deps: CiotEmissionProcessorDeps = defaultCiotEmissionProcessorDeps,
 ): Promise<void> {
     const { ciotEmissionJobId } = job.data;
     let ciotJob: CiotEmissionJobRecord | null = null;
+    let releaseAilogSubmission = false;
 
     try {
         ciotJob = await deps.prisma.ciotEmissionJob.findUniqueOrThrow({ where: { id: ciotEmissionJobId } });
@@ -172,12 +222,29 @@ export async function processCiotEmissionJob(
         if (ciotJob.phase === 'DOWNLOADING_FILES' && ciotJob.codigoIdentificacaoOperacao && storedEnvironment) {
             const authorized = await deps.prisma.manifestFiscalDocument.findFirst?.({ where: { manifestId: ciotJob.manifestId, documentType: 'CIOT', status: 'AUTHORIZED', number: ciotJob.codigoIdentificacaoOperacao } });
             if (authorized?.pdfUrl?.startsWith('s3:')) { await deps.prisma.ciotEmissionJob.update({ where: { id: ciotJob.id }, data: { phase: 'DONE', attemptCount: 0 } }); return; }
-            const manifest = await deps.prisma.manifest.findUniqueOrThrow({ where: { id: ciotJob.manifestId }, select: { fiscalEmitterId: true, hubId: true } });
-            const emitter = await resolveCiotFiscalEmitter(manifest, authorized?.fiscalEmitterId ?? getCiotJobEmitterId(ciotJob.requestData), deps.prisma.fiscalEmitter);
+            const emitter = await resolveOperationEmitter(deps, ciotJob, authorized?.fiscalEmitterId);
             if (!emitter) throw new Error('Emitente do CIOT não encontrado para arquivamento do PDF.');
-            const operationEmitter: EfreteEmitter = { ...emitter, efreteEnvironment: storedEnvironment };
-            await pinLegacyCiotEmitter(deps, ciotJob, operationEmitter);
-            await archiveCiotPdf(deps, ciotJob, ciotJob.codigoIdentificacaoOperacao, operationEmitter, authorized);
+            const operationEmitter: CiotEmitter = { ...emitter, efreteEnvironment: storedEnvironment };
+            if (ciotJob.provider === 'AILOG') {
+                await archiveCiotPdf(deps, ciotJob, ciotJob.codigoIdentificacaoOperacao, operationEmitter,
+                    authorized, ciotJob.providerProtocol ?? undefined, ailogAuditPayload(ciotJob));
+            } else {
+                await pinLegacyCiotEmitter(deps, ciotJob, operationEmitter);
+                await archiveCiotPdf(deps, ciotJob, ciotJob.codigoIdentificacaoOperacao, operationEmitter, authorized);
+            }
+            return;
+        }
+        if (ciotJob.provider === 'AILOG' && ciotJob.ailogSubmissionStartedAt) {
+            const emitter = await resolveOperationEmitter(deps, ciotJob);
+            if (!emitter) throw new Error('Emitente original do CIOT AILOG não encontrado para conciliação.');
+            const provider = createCiotProvider('AILOG', emitter, ciotJob.environment);
+            const existing = await provider.searchByClientId(ciotJob.idOperacaoCliente, '');
+            if (!existing.exists || !existing.codigoIdentificacaoOperacao) {
+                throw new AilogApiError('AILOG ainda não confirmou o CIOT da tentativa anterior. A emissão aguarda conciliação.');
+            }
+            await finishCiot(deps, ciotJob, emitter, {
+                codigoIdentificacaoOperacao: existing.codigoIdentificacaoOperacao, protocoloServico: existing.protocoloServico,
+            }, ailogAuditPayload(ciotJob), existing);
             return;
         }
         let built: Awaited<ReturnType<typeof deps.buildCiotEmissionInputForJob>>;
@@ -189,6 +256,38 @@ export async function processCiotEmissionJob(
             throw buildError;
         }
         const { mapperInput, emitter } = built;
+        const environment = ciotOperationEnvironment(ciotJob.provider ?? 'EFRETE', emitter, ciotJob.environment);
+        const provider = createCiotProvider(ciotJob.provider, emitter, environment, deps);
+
+        if (ciotJob.provider === 'AILOG') {
+            const existing = await provider.searchByClientId(ciotJob.idOperacaoCliente, mapperInput.matrizCnpj);
+            if (existing.exists && existing.codigoIdentificacaoOperacao) {
+                await finishCiot(deps, ciotJob, emitter, {
+                    codigoIdentificacaoOperacao: existing.codigoIdentificacaoOperacao, protocoloServico: existing.protocoloServico,
+                }, ailogAuditPayload(ciotJob), existing);
+                return;
+            }
+            if (existing.exists) throw new AilogApiError('AILOG encontrou a viagem sem número de CIOT confirmado.');
+            let submitted: Awaited<ReturnType<typeof provider.emit>>;
+            try {
+                submitted = await provider.emit(mapperInput, async () => {
+                    const jobs = deps.prisma.ciotEmissionJob;
+                    if (!jobs.updateMany) throw new Error('A trava de emissão do CIOT AILOG não está disponível.');
+                    const claimed = await jobs.updateMany({
+                        where: { id: ciotEmissionJobId, ailogSubmissionStartedAt: null, phase: 'QUEUED' },
+                        data: { phase: 'SUBMITTED', ailogSubmissionStartedAt: new Date() },
+                    });
+                    if (!claimed.count) throw new AilogApiError('AILOG: outra tentativa já iniciou a emissão deste CIOT.');
+                });
+            } catch (error) {
+                if (isLocalValidationError(error)) throw new LocalInputError(error);
+                // Só uma rejeição HTTP de negócio da própria emissão libera a tentativa para correção.
+                releaseAilogSubmission = error instanceof AilogApiError && error.rejected && error.httpStatus !== undefined;
+                throw error;
+            }
+            await finishCiot(deps, ciotJob, emitter, submitted, submitted.payload, submitted.raw);
+            return;
+        }
 
         const manifest = await deps.prisma.manifest.findUniqueOrThrow({
             where: { id: ciotJob.manifestId },
@@ -228,16 +327,15 @@ export async function processCiotEmissionJob(
         // Fase 2: idempotência — NUNCA reenviar sem checar primeiro se já existe CIOT pra este
         // idOperacaoCliente (timeout anterior pode ter sido aceito do lado da eFrete mesmo sem
         // resposta chegar aqui; reenviar direto duplicaria o CIOT e gera multa ANTT).
-        const existing = await deps.consultarStatusCiot(ciotJob.idOperacaoCliente, mapperInput.matrizCnpj, emitter);
+        const existing = await provider.searchByClientId(ciotJob.idOperacaoCliente, mapperInput.matrizCnpj);
         let codigoIdentificacaoOperacao = existing.codigoIdentificacaoOperacao;
         let protocoloServico = existing.protocoloServico;
         let rawResponse: unknown = existing.exists ? existing : undefined;
         let rawPayload: unknown;
 
         if (!existing.exists) {
-            const payload = buildCiotPayload(mapperInput);
-            rawPayload = payload;
-            const submitted = await deps.submitCiotToEfrete(payload, emitter);
+            const submitted = await provider.emit(mapperInput);
+            rawPayload = submitted.payload;
             codigoIdentificacaoOperacao = submitted.codigoIdentificacaoOperacao;
             protocoloServico = submitted.protocoloServico;
             rawResponse = submitted.raw;
@@ -247,20 +345,7 @@ export async function processCiotEmissionJob(
             throw new Error('eFrete não retornou CodigoIdentificacaoOperacao nem na consulta de idempotência nem na emissão.');
         }
 
-        const authorized = await deps.prisma.manifestFiscalDocument.findFirst?.({
-            where: { manifestId: ciotJob.manifestId, documentType: 'CIOT', status: 'AUTHORIZED', number: codigoIdentificacaoOperacao },
-        });
-        if (authorized?.pdfUrl?.startsWith('s3:')) {
-            await deps.prisma.ciotEmissionJob.update({ where: { id: ciotEmissionJobId }, data: { phase: 'DONE', codigoIdentificacaoOperacao, attemptCount: 0 } });
-            return;
-        }
-        await deps.prisma.ciotEmissionJob.update({
-            where: { id: ciotEmissionJobId },
-            data: { phase: 'DOWNLOADING_FILES', codigoIdentificacaoOperacao, environment: emitter.efreteEnvironment },
-        });
-        ciotJob.phase = 'DOWNLOADING_FILES';
-        ciotJob.codigoIdentificacaoOperacao = codigoIdentificacaoOperacao;
-        await archiveCiotPdf(deps, ciotJob, codigoIdentificacaoOperacao, emitter, authorized, protocoloServico, rawPayload, rawResponse);
+        await finishCiot(deps, ciotJob, emitter, { codigoIdentificacaoOperacao, protocoloServico }, rawPayload, rawResponse);
     } catch (err) {
         if (err instanceof DelayedError) throw err;
 
@@ -315,13 +400,21 @@ export async function processCiotEmissionJob(
             );
             return;
         }
+        if (err instanceof AilogApiError && err.rejected) {
+            await markFailed(
+                deps, ciotEmissionJobId, ciotJob.manifestId, getCiotJobEmitterId(ciotJob.requestData) ?? null,
+                message, undefined, undefined, releaseAilogSubmission,
+            );
+            return;
+        }
 
         // Timeout de rede ou instabilidade transitória: reagenda até maxAttempts, depois
         // reconciliação manual — nunca marca REJECTED por timeout (pode ter sido aceito do
         // outro lado; só reconciliação humana confirma).
         const nextAttempt = ciotJob.attemptCount + 1;
         if (nextAttempt >= ciotJob.maxAttempts) {
-            await markPendingReconciliation(deps, ciotEmissionJobId, `Falha de comunicação persistente com a eFrete: ${message}`);
+            const providerName = ciotJob.provider === 'AILOG' ? 'AILOG' : 'eFrete';
+            await markPendingReconciliation(deps, ciotEmissionJobId, `Falha de comunicação persistente com a ${providerName}: ${message}`);
             return;
         }
         await deps.prisma.ciotEmissionJob.update({

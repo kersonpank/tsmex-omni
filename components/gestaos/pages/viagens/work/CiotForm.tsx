@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { formatApiError, linksApi, manifestsApi } from '../../../../../lib/api';
-import type { AnttFloor, CiotEmissionJob, CiotTipoViagem, CiotTipoViagemSuggestion } from '../../../../../types/index';
+import type { AnttFloor, CiotEmissionJob, CiotProvider, CiotTipoViagem, CiotTipoViagemSuggestion } from '../../../../../types/index';
 import type { ManifestWithLegs } from '../../../../os/lib/arrival';
 import {
     buildCiotRequest,
@@ -8,6 +8,7 @@ import {
     CIOT_PACKAGING,
     ciotFixGroup,
     ciotFixNote,
+    ciotProviderLabel,
     ciotNcmOptions,
     ciotPaymentAccount,
     ciotPaymentFromAccount,
@@ -42,12 +43,13 @@ const typeName = (type: string | undefined) => (type === 'FRACIONADO' ? 'Fracion
 
 interface Props extends Pick<StepProps, 'trip' | 'readiness' | 'goto'> {
     trip: ManifestWithLegs;
+    provider?: CiotProvider;
     onClose: () => void;
     onEmitted: (job: CiotEmissionJob | null) => void;
 }
 
 /** Emissão do CIOT: mesmas travas, valores e corpo do formulário do hub (`buildCiotRequest`). */
-export const CiotForm: React.FC<Props> = ({ trip, readiness, goto, onClose, onEmitted }) => {
+export const CiotForm: React.FC<Props> = ({ trip, provider, readiness, goto, onClose, onEmitted }) => {
     const { busy, run } = useAction();
     const hubs = useHubs().data ?? [];
     const initial = useRef(initialCiotForm(trip, new Date(), trip.ciotSuggestion ?? null));
@@ -178,7 +180,7 @@ export const CiotForm: React.FC<Props> = ({ trip, readiness, goto, onClose, onEm
             width={820}
             onClose={close}
             title="Emitir CIOT"
-            subtitle="Dados do contratado, valores e destinatário"
+            subtitle={provider ? `Provedor do CIOT · ${ciotProviderLabel(provider)}` : 'Dados do contratado, valores e destinatário'}
             footer={
                 <div className="flex w-full flex-col gap-2">
                     {formError ? (
@@ -294,7 +296,7 @@ export const CiotForm: React.FC<Props> = ({ trip, readiness, goto, onClose, onEm
                     <Field label="Tipo de pagamento">
                         <SelectInput aria-label="Tipo de pagamento" value={form.tipoPagamento} onChange={(event) => set('tipoPagamento', event.target.value as CiotFormState['tipoPagamento'])}>
                             <option value="TransferenciaBancaria">Transferência bancária</option>
-                            <option value="eFRETE">eFRETE</option>
+                            {provider !== 'AILOG' ? <option value="eFRETE">eFRETE</option> : null}
                             <option value="DepositoAgendado">Depósito agendado</option>
                         </SelectInput>
                     </Field>

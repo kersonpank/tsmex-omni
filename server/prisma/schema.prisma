@@ -1370,6 +1370,11 @@ enum FiscalEnvironment {
   PRODUCAO
 }
 
+enum CiotProvider {
+  EFRETE
+  AILOG
+}
+
 enum FiscalProvider {
   SIMULATED
   ACBR
@@ -1453,6 +1458,9 @@ model FiscalEmitter {
   /// ORDER_REAL_WEIGHT = soma dos pedidos (valor da NF e peso real). MDF-e de várias UFs sempre soma os pedidos.
   mdfeCargoTotalsSource  MdfeCargoTotalsSource  @default(TRIP_COUNTER)
   environment      FiscalEnvironment @default(HOMOLOGACAO)
+  ciotProvider      CiotProvider      @default(EFRETE)
+  ailogEnvironment  FiscalEnvironment @default(HOMOLOGACAO)
+  ailogAccessKeyEncrypted String? @db.Text
   efreteEnvironment FiscalEnvironment @default(HOMOLOGACAO)
   efreteUser        String?
   efretePasswordEncrypted String? @db.Text
@@ -2796,9 +2804,9 @@ enum CiotEmissionJobPhase {
   PENDING_RECONCILIATION
 }
 
-// Emissão de CIOT via eFrete é assíncrona (fila) — API externa pode dar timeout, e reenvio
+// Emissão de CIOT é assíncrona (fila) — API externa pode dar timeout, e reenvio
 // direto do request HTTP geraria CIOT duplicado (multa ANTT). idOperacaoCliente é a chave
-// de idempotência: antes de qualquer POST, o worker consulta se ela já existe no eFrete.
+// de idempotência: antes de emitir, o worker consulta se ela já existe no provedor original.
 model CiotEmissionJob {
   id         String   @id @default(uuid())
   manifestId String
@@ -2806,7 +2814,11 @@ model CiotEmissionJob {
 
   queueJobId                  String?              @unique
   idOperacaoCliente           String               @unique // "CIOT-<manifestId>"
-  codigoIdentificacaoOperacao String?              @unique // CIOT retornado pela eFrete
+  codigoIdentificacaoOperacao String?              @unique // CIOT retornado pelo provedor
+  provider                    CiotProvider         @default(EFRETE)
+  providerProtocol            String?
+  /// Antes de chamar a AILOG: resultado incerto exige conciliação pelo id original.
+  ailogSubmissionStartedAt    DateTime?
   environment                 String?
   tipoViagem                  CiotTipoViagem
   // "Carta Frete": valores/impostos/distância digitados pelo Hub/Admin no momento da emissão

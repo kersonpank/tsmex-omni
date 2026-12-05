@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useState } from 'react';
 import { fiscalEmittersApi, uploadApi } from '../../../../lib/api';
 import { CTE_CFOP_SELECT_OPTIONS, CTE_CST_SELECT_OPTIONS, cfopOptionSelectText } from '../../../../lib/cteTaxCatalog';
-import type { FiscalEmitter, FiscalEnvironment, FiscalTaxRegime, MdfeCargoTotalsSource } from '../../../../types/index';
+import type { CiotProvider, FiscalEmitter, FiscalEnvironment, FiscalTaxRegime, MdfeCargoTotalsSource } from '../../../../types/index';
 import { firstError } from '../../lib/comercialForms';
 import { ENVIRONMENT_LABEL } from '../../lib/sistema';
 import { buildEmitterPayload, certificateProblem, emitterToForm, emptyEmitterForm, TAX_REGIME_LABEL, TOTALS_SOURCE_LABEL, TSM_OWN_NUMBER_FLOOR, validateEmitterForm, type EmitterForm } from '../../lib/sistemaForms';
@@ -251,26 +251,54 @@ export const EmitterDrawer: React.FC<{ open: boolean; emitter: FiscalEmitter | n
                     ) : null}
                 </FormSection>
 
-                <FormSection title="CIOT — e-Frete (TNS Pay)" titleAction={<EfreteCredentialsHelp />}>
-                    <Field label="Ambiente do CIOT (e-Frete)" hint="Independente do ambiente de CT-e e MDF-e.">
-                        <SelectInput value={v.efreteEnvironment} onChange={(event) => set('efreteEnvironment', event.target.value as FiscalEnvironment)} aria-label="Ambiente do CIOT (e-Frete)">
-                            {options(ENVIRONMENT_LABEL)}
+                <FormSection title="CIOT">
+                    <Field label="Provedor do CIOT" className="col-span-full">
+                        <SelectInput value={v.ciotProvider} onChange={(event) => set('ciotProvider', event.target.value as CiotProvider)} aria-label="Provedor do CIOT">
+                            <option value="EFRETE">e-Frete</option>
+                            <option value="AILOG">AILOG</option>
                         </SelectInput>
                     </Field>
-                    <Field label="Usuário e-Frete">
-                        <TextInput value={v.efreteUser} maxLength={120} onChange={(event) => set('efreteUser', event.target.value)} />
-                    </Field>
-                    <Field label="Senha e-Frete" className="col-span-full">
-                        <TextInput
-                            type="password"
-                            autoComplete="new-password"
-                            placeholder={v.hasEfretePassword ? '•••••• (já cadastrada)' : undefined}
-                            value={v.efretePassword}
-                            maxLength={200}
-                            onChange={(event) => set('efretePassword', event.target.value)}
-                        />
-                    </Field>
                 </FormSection>
+                {v.ciotProvider === 'AILOG' ? (
+                    <FormSection title="Credenciais AILOG">
+                        <Field label="Ambiente do CIOT (AILOG)" hint="Independente do ambiente de CT-e e MDF-e.">
+                            <SelectInput value={v.ailogEnvironment} onChange={(event) => set('ailogEnvironment', event.target.value as FiscalEnvironment)} aria-label="Ambiente do CIOT (AILOG)">
+                                {options(ENVIRONMENT_LABEL)}
+                            </SelectInput>
+                        </Field>
+                        <Field label="Chave de acesso AILOG" hint={v.hasAilogAccessKey ? 'Chave configurada.' : 'Chave ainda não configurada.'}>
+                            <TextInput
+                                aria-label="Chave de acesso AILOG"
+                                type="password"
+                                autoComplete="new-password"
+                                value={v.ailogAccessKey}
+                                maxLength={500}
+                                onChange={(event) => set('ailogAccessKey', event.target.value)}
+                            />
+                        </Field>
+                    </FormSection>
+                ) : (
+                    <FormSection title="Credenciais e-Frete" titleAction={<EfreteCredentialsHelp />}>
+                        <Field label="Ambiente do CIOT (e-Frete)" hint="Independente do ambiente de CT-e e MDF-e.">
+                            <SelectInput value={v.efreteEnvironment} onChange={(event) => set('efreteEnvironment', event.target.value as FiscalEnvironment)} aria-label="Ambiente do CIOT (e-Frete)">
+                                {options(ENVIRONMENT_LABEL)}
+                            </SelectInput>
+                        </Field>
+                        <Field label="Usuário e-Frete">
+                            <TextInput value={v.efreteUser} maxLength={120} onChange={(event) => set('efreteUser', event.target.value)} />
+                        </Field>
+                        <Field label="Senha e-Frete" className="col-span-full">
+                            <TextInput
+                                type="password"
+                                autoComplete="new-password"
+                                placeholder={v.hasEfretePassword ? '•••••• (já cadastrada)' : undefined}
+                                value={v.efretePassword}
+                                maxLength={200}
+                                onChange={(event) => set('efretePassword', event.target.value)}
+                            />
+                        </Field>
+                    </FormSection>
+                )}
 
                 <FormSection title="Numerações" hint="Último número emitido; o próximo sai com o seguinte." cols={2}>
                     <Field label="Série do CT-e"><NumberInput value={v.cteSeries} onChange={(n) => set('cteSeries', n ?? 1)} min={1} aria-label="Série do CT-e" /></Field>

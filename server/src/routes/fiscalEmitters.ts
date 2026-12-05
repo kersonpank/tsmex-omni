@@ -106,6 +106,9 @@ const fiscalEmitterShape = z.object({
     efreteEnvironment: z.enum(['HOMOLOGACAO', 'PRODUCAO']).optional(),
     efreteUser: nullableTrimmed(120),
     efretePassword: z.string().max(200).optional(),
+    ciotProvider: z.enum(['EFRETE', 'AILOG']).optional(),
+    ailogEnvironment: z.enum(['HOMOLOGACAO', 'PRODUCAO']).optional(),
+    ailogAccessKey: z.string().trim().max(500).optional(),
     provider: z.enum(['SIMULATED', 'ACBR', 'NUVEM_FISCAL', 'FOCUS_NFE', 'TECNOSPEED', 'PLUGNOTAS', 'OTHER']).optional(),
     providerEmitterId: z.string().max(256).nullable().optional(),
     providerStatus: z.enum(['NOT_CONFIGURED', 'PENDING', 'READY', 'ERROR']).optional(),
@@ -160,12 +163,13 @@ export function assertProductionNumberingChange(
 }
 
 /** Cifra as senhas recebidas. Se vazias ou ausentes, mantém os valores gravados. */
-function sealEmitterPasswords<T extends { atmPassword?: string; efretePassword?: string }>(data: T) {
-    const { atmPassword, efretePassword, ...rest } = data;
+function sealEmitterPasswords<T extends { atmPassword?: string; efretePassword?: string; ailogAccessKey?: string }>(data: T) {
+    const { atmPassword, efretePassword, ailogAccessKey, ...rest } = data;
     return {
         ...rest,
         ...(atmPassword?.trim() ? { atmPasswordEncrypted: sealSecret(atmPassword) } : {}),
         ...(efretePassword?.trim() ? { efretePasswordEncrypted: sealSecret(efretePassword) } : {}),
+        ...(ailogAccessKey ? { ailogAccessKeyEncrypted: sealSecret(ailogAccessKey) } : {}),
     };
 }
 
@@ -215,6 +219,7 @@ async function toPublicEmitter(emitter: any, precomputedCheckpoint?: Map<string,
         certificateStorageKey: _storageKey,
         atmPasswordEncrypted: _atmSecret,
         efretePasswordEncrypted: _efreteSecret,
+        ailogAccessKeyEncrypted: _ailogSecret,
         ...safe
     } = emitter;
 
@@ -231,6 +236,7 @@ async function toPublicEmitter(emitter: any, precomputedCheckpoint?: Map<string,
         ...safe,
         hasAtmPassword: Boolean(_atmSecret),
         hasEfretePassword: Boolean(_efreteSecret),
+        hasAilogAccessKey: Boolean(_ailogSecret),
         logoUrl: await resolveStoredLogoUrl(safe.logoUrl ?? null, safe.logoStorageKey ?? null),
         distribuicaoNfeCheckpoint,
         readiness: buildFiscalEmitterReadiness({
