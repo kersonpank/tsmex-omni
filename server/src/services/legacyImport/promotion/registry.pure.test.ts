@@ -40,8 +40,8 @@ describe('adaptadores de detalhe do Lonngren', () => {
     });
 
     it('preserva o arquivo inteiro e expurga credenciais em objetos e listas aninhados', () => {
-        const [list] = parseLegacyExport('[{"documento":"123","senha2":"inseguro","contatos":[{"Token":"inseguro"}]}]', { whole: true, wholeList: true });
-        assert.deepEqual(redactLegacyCredentials(list), { items: [{ documento: '123', senha2: '[removido]', contatos: [{ Token: '[removido]' }] }] });
+        const [list] = parseLegacyExport('[{"documento":"123","senha2":"inseguro","edi_ftp_pw":"inseguro","edi_ftp_user":"cliente","contatos":[{"Token":"inseguro"}]}]', { whole: true, wholeList: true });
+        assert.deepEqual(redactLegacyCredentials(list), { items: [{ documento: '123', senha2: '[removido]', edi_ftp_pw: '[removido]', edi_ftp_user: 'cliente', contatos: [{ Token: '[removido]' }] }] });
         assert.deepEqual(parseLegacyExport('[]', { whole: true, wholeList: true }), [{ items: [] }]);
         assert.throws(() => parseLegacyExport('[]', { whole: true }), /objeto JSON/);
     });
