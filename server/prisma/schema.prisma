@@ -534,7 +534,7 @@ model Hub {
   rntrc            String? // RNTRC (registro ANTT) - obrigatorio para CT-e
   lastCteNumber    Int      @default(0) // Ultimo numero CT-e emitido
   lastDceNumber    Int      @default(0) // Ultimo numero DC-e emitido
-  lastMinutaNumber Int      @default(0) // Ultimo numero Minuta emitido
+  lastMinutaNumber Int      @default(1000000) // Ultimo numero Minuta emitido
   simplesNacional  Boolean? // Regime fiscal (impacta ICMS)
 
   roles HubRole[]
@@ -1027,7 +1027,7 @@ model MinFreightRange {
 
 model Demand {
   id          String @id @default(uuid())
-  orderNumber Int    @unique // numero sequencial de pedido, continua a numeracao do sistema legado
+  orderNumber Int    @unique // pedido legado mantém o número de origem; pedido TSM começa em 1000001
   /// Opcional de propósito: cliente (conta faturável) não é necessariamente o emitente/destinatário
   /// da NF-e — se resolve depois, quando o frete (CIF/FOB/REDESPACHO) é decidido na confirmação de
   /// chegada (ver `resolvePayerClient.ts`). Nunca bloquear a criação da Demand por falta de Client.
@@ -1165,6 +1165,7 @@ enum ManifestTripType {
 model Manifest {
   id String @id @default(uuid())
   legacyRef String? @unique
+  legacyProjectedStatus ManifestStatus?
 
   // Trip classification
   tripType  ManifestTripType @default(TRANSFER)
@@ -1422,7 +1423,7 @@ model FiscalEmitter {
   cteSeries        Int               @default(1)
   lastCteNumber    Int               @default(0)
   lastDceNumber    Int               @default(0)
-  lastMinutaNumber Int               @default(0)
+  lastMinutaNumber Int               @default(1000000)
   /// MDF-e (mod. 58): série e último número emitido — sequência local por emitente (Math.random era usado antes)
   mdfeSeries       Int               @default(1)
   lastMdfeNumber   Int               @default(0)
@@ -2566,6 +2567,8 @@ model OrderLeg {
   sequence      Int // ordem na jornada (1, 2, 3...)
   legType       LegType // COLETA | TRANSFERENCIA | ENTREGA
   executedBy    ExecutedBy // HUB | LINK
+  /// MDF-e da viagem anterior que deu cobertura a este pedido no Lonngren.
+  legacyCoveringMdfeKey String? @db.VarChar(44)
   originHubId   String? // hub de origem da perna (null na coleta na ponta)
   destHubId     String? // hub de destino da perna (null na entrega final)
   // Parada/descarga desta viagem a que a perna pertence (Fatia B). Null = parada única
@@ -2834,7 +2837,7 @@ enum SystemAlertCategory {
   OPERATIONAL_STOCK_AGING
   OPERATIONAL_TRIP_LATE
   OPERATIONAL_UNROUTED
-  /// Número de CT-e/MDF-e que o TSM ia usar já existe no arquivo do legado (mesma série): foi pulado.
+  /// Incidente de numeração fiscal com o arquivo externo.
   FISCAL_NUMBERING_CONFLICT
   /// Backup do banco/arquivos sem sucesso recente, ou teste de restauração falhou.
   BACKUP_STALE
@@ -2884,7 +2887,7 @@ model SystemAlert {
 
 model OrderSequenceConfig {
   id         String   @id @default("global")
-  lastNumber Int      @default(0)
+  lastNumber Int      @default(1000000)
   updatedAt  DateTime @updatedAt
   updatedBy  String?
 }
@@ -2900,6 +2903,9 @@ model OperationSettings {
   manualOrderStatusRoles UserRole[] @default([ADMIN, HUB, LINK])
   updatedAt              DateTime   @updatedAt
   updatedBy              String?
+  legacyCutoverAt        DateTime?
+  legacyCutoverBy        String?
+  legacySyncScheduled    Boolean?
 }
 
 // ========================================
@@ -3101,6 +3107,7 @@ model AuditLog {
 enum ExternalFiscalModel {
   CTE
   MDFE
+  DCE
 }
 
 enum ExternalFiscalStatus {
@@ -3219,3 +3226,31 @@ model LegacyFile {
   @@index([ref])
 }
 
+
+enum LegacySyncTier {
+  HOURLY
+  DAILY
+}
+
+enum LegacySyncStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+}
+
+model LegacySyncRun {
+  id           String           @id @default(uuid())
+  tier         LegacySyncTier
+  trigger      String
+  startedAt    DateTime         @default(now())
+  finishedAt   DateTime?
+  status       LegacySyncStatus @default(RUNNING)
+  requests     Int              @default(0)
+  filesChanged Int              @default(0)
+  archive      Json             @default("{}")
+  promotion    Json             @default("{}")
+  error        String?          @db.Text
+
+  @@index([startedAt])
+}

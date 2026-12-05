@@ -78,7 +78,12 @@ beforeEach(() => {
             findFirst: async () => null,
             create: async ({ data }: any) => { created.push(data); return { id: `doc-${created.length}` }; },
         },
-        fiscalEmitter: { update: async () => ({ lastMdfeNumber: ++lastNumber, mdfeSeries: 1, environment: 'HOMOLOGACAO', person: { document: '12345678000195' } }) },
+        $queryRaw: async () => [],
+        operationSettings: { findUnique: async () => null },
+        fiscalEmitter: {
+            findUniqueOrThrow: async () => ({ lastMdfeNumber: lastNumber, mdfeSeries: 1, environment: 'HOMOLOGACAO', person: { document: '12345678000195' } }),
+            update: async () => ({ lastMdfeNumber: ++lastNumber, mdfeSeries: 1, environment: 'HOMOLOGACAO', person: { document: '12345678000195' } }),
+        },
         // Nenhum número do legado na série: a reserva não pula nada.
         externalFiscalDocument: { findFirst: async () => null },
     })) as any;

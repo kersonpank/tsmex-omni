@@ -18,6 +18,7 @@ export interface ArchiveResult {
     created: number;
     updated: number;
     unchanged: number;
+    removed: number;
     total: number;
 }
 
@@ -89,7 +90,7 @@ export function detectKeyColumn(rows: LegacyRow[], requested?: string | null): s
 export async function archiveLegacyRows(
     entityRaw: string,
     rawRows: LegacyRow[],
-    options: { keyColumn?: string | null; sourceFile?: string | null; metaKey?: string | null; legacyKey?: string; keyPrefix?: string } = {},
+    options: { keyColumn?: string | null; sourceFile?: string | null; metaKey?: string | null; legacyKey?: string; keyPrefix?: string; replaceId?: { value: string; whole: boolean } } = {},
 ): Promise<ArchiveResult> {
     const entity = normalizeEntity(entityRaw);
     const fixedKey = options.legacyKey;
@@ -98,8 +99,11 @@ export async function archiveLegacyRows(
     const meta = options.metaKey ? normalizeHeader(options.metaKey) : null;
     const safeRows = protectsLegacyCredentials(entity) ? rawRows.map(redactLegacyCredentials) : rawRows;
     const rows = fixedKey === undefined ? safeRows.map(normalizeKeys).filter((r) => !(meta && meta in r)) : safeRows;
-    const keyColumn = fixedKey === undefined ? detectKeyColumn(rows, options.keyColumn) : null;
-    const result: ArchiveResult = { entity, keyColumn, created: 0, updated: 0, unchanged: 0, total: rows.length };
+    const keyColumn = fixedKey === undefined && rows.length ? detectKeyColumn(rows, options.keyColumn) : null;
+    if (options.replaceId && keyColumn && rows.some((row) => keyColumn.split('+').some((key) => !String(row[key] ?? '').trim()))) {
+        throw new Error('O detalhe contém uma linha sem a chave de origem.');
+    }
+    const result: ArchiveResult = { entity, keyColumn, created: 0, updated: 0, unchanged: 0, removed: 0, total: rows.length };
 
     // Linhas idênticas repetidas no mesmo arquivo (comum em export paginado) contam uma vez.
     const prepared = new Map<string, { legacyKey: string; data: LegacyRow; rowHash: string; searchText: string }>();
@@ -125,33 +129,56 @@ export async function archiveLegacyRows(
     }
     result.unchanged += rows.length - prepared.size;
 
-    const items = [...prepared.values()];
-    for (let i = 0; i < items.length; i += CHUNK) {
-        const chunk = items.slice(i, i + CHUNK);
-        const existing = await prisma.legacyRecord.findMany({
-            where: { entity, legacyKey: { in: chunk.map((c) => c.legacyKey) } },
-            select: { id: true, legacyKey: true, rowHash: true },
-        });
-        const byKey = new Map(existing.map((e) => [e.legacyKey, e]));
-        const toCreate = chunk.filter((c) => !byKey.has(c.legacyKey));
-        if (toCreate.length) {
-            const created = await prisma.legacyRecord.createMany({
-                data: toCreate.map((c) => ({ entity, legacyKey: c.legacyKey, data: c.data as Prisma.InputJsonValue, rowHash: c.rowHash, searchText: c.searchText, sourceFile: options.sourceFile ?? null })),
-                skipDuplicates: true,
+    const save = async (db: Prisma.TransactionClient) => {
+        const items = [...prepared.values()];
+        for (let i = 0; i < items.length; i += CHUNK) {
+            const chunk = items.slice(i, i + CHUNK);
+            const existing = await db.legacyRecord.findMany({
+                where: { entity, legacyKey: { in: chunk.map((c) => c.legacyKey) } },
+                select: { id: true, legacyKey: true, rowHash: true },
             });
-            result.created += created.count;
-            result.unchanged += toCreate.length - created.count;
+            const byKey = new Map(existing.map((e) => [e.legacyKey, e]));
+            const toCreate = chunk.filter((c) => !byKey.has(c.legacyKey));
+            if (toCreate.length) {
+                const created = await db.legacyRecord.createMany({
+                    data: toCreate.map((c) => ({ entity, legacyKey: c.legacyKey, data: c.data as Prisma.InputJsonValue, rowHash: c.rowHash, searchText: c.searchText, sourceFile: options.sourceFile ?? null })),
+                    skipDuplicates: true,
+                });
+                result.created += created.count;
+                result.unchanged += toCreate.length - created.count;
+            }
+            for (const c of chunk) {
+                const prev = byKey.get(c.legacyKey);
+                if (!prev) continue;
+                if (prev.rowHash === c.rowHash) { result.unchanged++; continue; }
+                await db.legacyRecord.update({
+                    where: { id: prev.id },
+                    data: { data: c.data as Prisma.InputJsonValue, rowHash: c.rowHash, searchText: c.searchText, sourceFile: options.sourceFile ?? undefined, revisions: { increment: 1 } },
+                });
+                result.updated++;
+                }
         }
-        for (const c of chunk) {
-            const prev = byKey.get(c.legacyKey);
-            if (!prev) continue;
-            if (prev.rowHash === c.rowHash) { result.unchanged++; continue; }
-            await prisma.legacyRecord.update({
-                where: { id: prev.id },
-                data: { data: c.data as Prisma.InputJsonValue, rowHash: c.rowHash, searchText: c.searchText, sourceFile: options.sourceFile ?? undefined, revisions: { increment: 1 } },
+    };
+    const replacement = options.replaceId;
+    if (!replacement) {
+        await save(prisma);
+    } else {
+        const key = replacement.value;
+        if (!key || key.includes('|') || (replacement.whole ? fixedKey !== key && rows.length > 0 : options.keyPrefix !== key)) {
+            throw new Error('ID inv?lido para substituir detalhe do legado.');
+        }
+        await prisma.$transaction(async (tx) => {
+            const lock = `legado:arquivo:${entity}:${key}`;
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${lock}))::text`;
+            const obsolete = await tx.legacyRecord.findMany({
+                where: { entity, legacyKey: { ...(replacement.whole ? { equals: key } : { startsWith: `${key.replace(/[\\%_]/g, '\\$&')}|` }), notIn: [...prepared.keys()] } },
+                select: { id: true },
             });
-            result.updated++;
-        }
+            await save(tx);
+            if (obsolete.length) {
+                result.removed = (await tx.legacyRecord.deleteMany({ where: { id: { in: obsolete.map((row) => row.id) } } })).count;
+            }
+        }, { timeout: 60_000 });
     }
     return result;
 }
@@ -160,7 +187,7 @@ export async function archiveLegacyRows(
  * Lê o conteúdo exportado: CSV (; ou ,) ou JSON (array, ou objeto com a coleção em `collection`,
  * caminho com pontos — ex.: "dados.itens"). JSON Lines também.
  */
-export function parseLegacyExport(content: string, options: { format?: 'csv' | 'json'; collection?: string | null; whole?: boolean; wholeList?: boolean } = {}): LegacyRow[] {
+export function parseLegacyExport(content: string, options: { format?: 'csv' | 'json'; collection?: string | null; whole?: boolean; wholeList?: boolean; strictList?: boolean } = {}): LegacyRow[] {
     const text = content.replace(/^﻿/, '').trim();
     if (options.whole) {
         const parsed = parseLegacyJson(text);
@@ -185,7 +212,9 @@ export function parseLegacyExport(content: string, options: { format?: 'csv' | '
         node = arrays.sort((a, b) => b.length - a.length)[0] ?? [node];
     }
     if (!Array.isArray(node)) throw new Error('Não encontrei a lista de registros no JSON (informe a coleção).');
-    return node.filter((x): x is LegacyRow => Boolean(x) && typeof x === 'object' && !Array.isArray(x));
+    const rows = node.filter((x): x is LegacyRow => Boolean(x) && typeof x === 'object' && !Array.isArray(x));
+    if (options.strictList && rows.length !== node.length) throw new Error('O detalhe contém linhas que não são objetos.');
+    return rows;
 }
 
 export async function legacyArchiveSummary() {

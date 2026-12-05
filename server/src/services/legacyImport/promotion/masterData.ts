@@ -28,7 +28,7 @@ function makeHandler(entity: string, kind: MasterDataKind, adapt: Adapter, plan?
                 outcomes.push({ entity, legacyKey: rows[i].legacyKey, key: r.key, result: r.result, detail: r.detail });
             });
             ctx.log(`${entity}: ${outcomes.length} linhas`);
-        });
+        }, ctx.incremental?.changedSince);
         return outcomes;
     };
 }

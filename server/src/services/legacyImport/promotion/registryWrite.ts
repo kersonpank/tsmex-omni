@@ -91,6 +91,6 @@ export async function promoteRegistryRows(
     await forEachLegacyBatch(source, 500, async (rows) => {
         for (const row of rows) outcomes.push(await handle(row));
         ctx.log(`${entity}: ${outcomes.length} linhas`);
-    });
+    }, ctx.incremental?.changedSince);
     return outcomes;
 }

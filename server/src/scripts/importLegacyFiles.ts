@@ -57,8 +57,10 @@ async function main() {
 
     const dir = path.resolve(target);
     const manifest = await readFileManifest(dir, entity);
-    const entries = await readdir(dir, { withFileTypes: true });
-    const files = entries.filter((e) => e.isFile() && legacyFileExtension(e.name)).map((e) => e.name).sort();
+    const list = arg('--file-list');
+    const files = list
+        ? (JSON.parse(await readFile(list, 'utf8')) as string[]).map((file) => path.basename(file))
+        : (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() && legacyFileExtension(e.name)).map((e) => e.name).sort();
     const byId = new Map<string, string>();
     for (const fileName of files) {
         const id = legacyIdFromFileName(fileName);

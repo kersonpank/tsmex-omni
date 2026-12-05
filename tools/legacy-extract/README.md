@@ -200,3 +200,105 @@ acabar.
 ```bash
 node --test tools/legacy-extract/extract.test.mjs
 ```
+
+
+## Coexistência e rodadas incrementais
+
+Em `LEGADO_CONFIG_B64`, mantenha os caminhos GET, os parâmetros e os vínculos que já foram revisados.
+Declare `sync: "hourly"`, `sync: "daily"` ou `sync: false` em cada job. Configurações anteriores
+recebem os padrões por nome definidos em `syncPlan.mjs`. A configuração privada continua sendo a
+fonte dos endpoints. O exemplo inclui o contrato confirmado de `pedido_evolucao`.
+
+- **Horária** — `pedidos`, `pedidos_canceladas`, `notas`, `ctes` (inclui empresa MIN), XML e
+  DACTE por ID, `financeiro_receitas`, `viagens`, `viagens_canceladas`, detalhes das viagens,
+  XML do MDF-e, `cotacoes`, `coletas` e detalhes do pedido. As listagens de movimentos paginadas
+  usam divisão por mês.
+- **Diária** — listas paginadas e detalhes de cadastros, emitentes, tarifas, catálogos, usuários
+  e agentes. A promoção dos cadastros considera chaves criadas ou alteradas desde o início da
+  rodada pendente. Usuários do Lonngren permanecem referenciados no histórico.
+- **Janela** — `syncMonths` vale por job. O padrão global é 2. A sincronização refaz o mês corrente
+  e os meses anteriores até o primeiro dia de `agora - syncMonths`, no fuso de São Paulo.
+  `financeiro_receitas` usa 12 por padrão para alcançar baixas de títulos antigos. Ajuste a janela
+  se houver movimentos que permaneçam abertos por mais tempo.
+- **Detalhes** — a linha de origem e os campos usados na junção compõem o `srcHash`. IDs inéditos
+  ou com hash diferente são baixados. `split.refreshWhile` define uma janela adicional de IDs
+  abertos, com `dateField` em `dd/mm/aaaa`, `refreshDays` e alternativas `anyOf` de expressões
+  regulares. Cada alternativa exige que todos os campos casem. Campo ausente equivale a vazio.
+  `refreshWhile: null` desativa a atualização repetida. Revise os nomes das flags e os limites
+  na configuração privada. Os padrões são 7 dias para pedidos e 30 para viagens.
+- **Arquivos opcionais** — configure `syncOptionalStatuses` e/ou `syncOptionalContent: true`
+  apenas para retornos já verificados como ausência esperada no job. Os demais erros de
+  download deixam a rodada como falha e a carga pode aproveitar os arquivos legíveis.
+- **Trava e retomada** — `run` e `sync` compartilham `extract.lock`. Se ocupado, o extrator
+  retorna código 3. O workflow anota a rodada como adiada. Um PID encerrado permite retomada.
+  `iniciar` grava `last-only.txt` no volume. Após reinício do worker, a próxima rodada retoma
+  em segundo plano um `run.log` interrompido, usando a mesma lista registrada. Para uma
+  extração iniciada antes de existir `last-only.txt`, execute `iniciar` com a lista original.
+- **Carga** — `--changed-since` usa o SHA-256 e a data do manifesto. O ciclo mantém o cursor
+  da última rodada incompleta para reprocessar de forma idempotente. Relatórios detalhados da
+  promoção ficam no diretório privado `/app/legacy-data/sync-reports` do worker.
+
+```bash
+node tools/legacy-extract/extract.mjs sync --config legado.config.json --tier hourly
+node tools/legacy-extract/load.mjs --config legado.config.json --changed-since 2026-12-04T10:00:00Z
+```
+
+A ação manual **sincronizar** aceita `hourly` ou `daily`. O agendamento roda a cada hora no
+minuto 7 e diariamente às 06:37 UTC se `LEGADO_SYNC_ATIVO=true`, no alvo `LEGADO_SYNC_ALVO`
+(padrão staging). Sistema → Legado mostra a última configuração observada pelo workflow.
+É possível fornecer `LEGADO_SYNC_ATIVO` também ao ambiente da API para publicar o estado atual,
+inclusive depois de desativar a agenda. Uma execução diária manual é útil para conferir os
+cadastros antes de iniciar as horárias.
+
+### Corrigir a evolução já carregada
+
+`pedido_evolucao` lê apenas `evolucao`, com `archiveKey: "evolucaoid"` e
+`archiveIdField: "pedido"`. A chave armazenada é `pedido|evolucaoid`. Cada arquivo válido
+substitui o detalhe do seu ID. Uma lista `evolucao: []` remove os eventos daquele pedido.
+`cat_ocorrencias` fornece o catálogo de tipos de ocorrência.
+
+Após aplicar a migração e manter a configuração revisada no worker, use **carregar** com
+`cat_ocorrencias,pedido_evolucao` para reler **todos** os arquivos de evolução disponíveis.
+Em seguida, rode **promover** com `catalogos,clientes_tsm,pedidos`, primeiro em simulação e
+depois em modo real. Isso repara também os pedidos fora da janela incremental. Confira
+`removed`, o histórico de um pedido com entrega, o de um pedido sem entrega e o CSV.
+As linhas de `OrderHistory` com origem no TSM são preservadas.
+
+### Numeração e virada
+
+Pedidos e minutas do TSM começam em **1.000.001**. Pedidos de teste podem ser criados durante
+a coexistência. Minutas são liberadas após a virada, com numeração do Hub ou do Emitente.
+A presença de qualquer documento no arquivo fiscal externo do CNPJ bloqueia CT-e e MDF-e
+por esse CNPJ durante a coexistência, em todas as séries e ambientes. Na virada, pare a
+emissão no Lonngren, faça a última sincronização, confira o histórico importado e os MDF-e
+abertos e registre o horário em Sistema → Legado → Virada. Informe o último número usado
+no mesmo CNPJ, modelo, série e ambiente antes de emitir no TSM. Desfazer a virada reativa a guarda.
+
+Para um MDF-e aberto vindo do Lonngren, o TSM usa o XML autorizado no arquivo fiscal, o
+protocolo e o certificado A1 de um emitente do CNPJ e ambiente originais. Após a virada,
+o encerramento usa o serviço de eventos da SVRS e registra o protocolo quando confirmado.
+Associe o destino a um Hub do TSM para conferir estoque. Sem Hub de destino identificado,
+o ADMIN pode concluir a viagem e encaminhar o encerramento fiscal pela fila existente.
+
+### Viagens de entrega sem MDF-e próprio
+
+Uma viagem sem chegada fica em andamento dentro de `viagem_capa.split.refreshWhile.refreshDays`
+(30 dias por padrão). Uma viagem mais antiga sem chegada entra concluída no histórico, com
+aviso no relatório e data de chegada em branco. A sincronização atualiza a viagem quando o
+Lonngren informa a chegada. `LEGADO_TRIP_OPEN_DAYS` pode sobrescrever a janela na promoção.
+
+O tipo vem de `coleta_entrega` ou da rota. O importador reconhece rótulos explícitos, como
+`ENTREGA`, e rotas que mencionam entrega. Configure códigos confirmados no cliente pela
+variável `LEGADO_TRIP_TYPE_MAP`. Ela recebe um JSON com mapas opcionais `coleta_entrega` e
+`rota`. Exemplo de estrutura com códigos ilustrativos
+
+```json
+{"coleta_entrega":{"CODIGO_LOCAL":"DELIVERY"},"rota":{"ROTA_MISTA":"TRANSFER_DELIVERY"}}
+```
+
+Quando o tipo não pode ser identificado, o importador registra a viagem como transferência
+e sinaliza o caso no relatório para viagens sem MDF-e próprio. A chave de cobertura fica
+em `OrderLeg.legacyCoveringMdfeKey`, consultável nas pernas retornadas pelo detalhe da
+viagem. Ela aponta para o MDF-e confirmado no arquivo fiscal da viagem anterior do mesmo
+pedido. Casos sem cobertura inequívoca ficam sem chave e aparecem no relatório. Só MDF-e
+próprio com situação `A` e autorização arquivada entra aberto para encerramento fiscal.

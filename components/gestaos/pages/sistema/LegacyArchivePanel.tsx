@@ -5,6 +5,8 @@ import { invalidate, useResource } from '../../lib/resource';
 import { Button, EmptyState, Field, Loadable, Panel, Pill, SelectInput, Skeleton, TextInput } from '../../ui/kit';
 import { useAction } from '../../ui/overlay';
 import { LegacyDossierDrawer, type DossierTarget } from './legacy/LegacyDossierDrawer';
+import { NumberingPanel } from './ExternalFiscalPanels';
+import { LegacySyncPanel } from './legacy/LegacySyncPanel';
 import { LegacyRecordView } from './legacy/LegacyRecordView';
 import { DOSSIER_ENTITIES, summarizeLegacy } from './legacy/legacyLabels';
 
@@ -48,6 +50,9 @@ export const LegacyArchivePanel: React.FC = () => {
     };
 
     return (
+        <div className="space-y-4">
+        <LegacySyncPanel />
+        <NumberingPanel />
         <Panel
             title="Histórico do legado"
             hint="Tudo que foi exportado do sistema legado, guardado como veio e pesquisável por nome, CNPJ/CPF, número ou chave. Cargas grandes: extrator e script no servidor."
@@ -111,5 +116,6 @@ export const LegacyArchivePanel: React.FC = () => {
             {result ? <p className="mt-2 text-[13.5px]">{result}</p> : null}
             {dossier ? <LegacyDossierDrawer target={dossier} onClose={() => setDossier(null)} /> : null}
         </Panel>
+        </div>
     );
 };

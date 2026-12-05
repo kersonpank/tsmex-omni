@@ -1,18 +1,14 @@
 import { persistDerivedCteCfop } from '../services/fiscal/cteCfopPersistence.js';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { reserveSkippingExternal } from '../services/fiscal/external/externalNumbering.js';
 import type { FreightCalcStatus, Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { authenticate, authorize, AuthRequest } from '../middleware/auth.js';
 import {
     getNextMinutaNumber,
-    getNextCteNumber,
-    getNextDceNumber,
+    reserveFreightFiscalNumber,
     getNextFiscalEmitterMinutaNumber,
-    getNextFiscalEmitterCteNumber,
-    getNextFiscalEmitterDceNumber,
     buildMinutaPayload,
     buildCtePayload,
 } from '../services/freightEmission.js';
@@ -35,6 +31,7 @@ import { ACTIVE_DOC_STATUSES, REUSABLE_STATUSES, isPendingReconciliationWithoutS
 import { getFreightSuggestion } from '../services/freight/freightQueries.js';
 import { normalizeCteUf, type CtePreflightResult } from '../services/fiscal/ctePreflight.js';
 import { getCteCfopOption } from '../services/fiscal/cteTaxRules.js';
+import { assertMinutaCutover } from '../services/fiscal/external/numberingStatus.js';
 
 const router = Router({ mergeParams: true });
 
@@ -990,25 +987,27 @@ router.post('/:calcId/emit-minuta', authenticate, authorize('ADMIN', 'HUB'), asy
         const emitterPerson = calc.fiscalEmitter?.person ?? hub.person;
         if (!emitterPerson) throw new AppError('O emissor deve ter Pessoa (CNPJ) vinculada para emitir', 400);
 
-        // Compare-and-swap: só um pedido de emissão por cálculo passa (duplo toque, lote concorrente).
-        const claimed = await prisma.orderFreightCalculation.updateMany({
-            where: { id: calcId, orderId, documentType: 'MINUTA', status: calc.status },
-            data: { status: 'MINUTA_EMITTED' },
-        });
-        if (claimed.count !== 1) throw new AppError('Minuta já emitida ou em emissão para este cálculo.', 409);
-
-        let numero: number;
-        try {
-            numero = calc.fiscalEmitterId
-                ? await getNextFiscalEmitterMinutaNumber(calc.fiscalEmitterId)
-                : await getNextMinutaNumber(hub.id);
-        } catch (error) {
-            await prisma.orderFreightCalculation.updateMany({
-                where: { id: calcId, status: 'MINUTA_EMITTED', minutaNumber: null },
-                data: { status: calc.status },
+        const { numero, updated } = await prisma.$transaction(async (tx) => {
+            await assertMinutaCutover(tx, emitterPerson.document);
+            // Compare-and-swap: só um pedido de emissão por cálculo passa (duplo toque, lote concorrente).
+            const claimed = await tx.orderFreightCalculation.updateMany({
+                where: { id: calcId, orderId, documentType: 'MINUTA', status: calc.status },
+                data: { status: 'MINUTA_EMITTED' },
             });
-            throw error;
-        }
+            if (claimed.count !== 1) throw new AppError('Minuta já emitida ou em emissão para este cálculo.', 409);
+            const numero = calc.fiscalEmitterId
+                ? await getNextFiscalEmitterMinutaNumber(calc.fiscalEmitterId, tx)
+                : await getNextMinutaNumber(hub.id, tx);
+            const updated = await tx.orderFreightCalculation.update({
+                where: { id: calcId },
+                data: { minutaNumber: String(numero) },
+                include: {
+                    emissor: { select: { id: true, name: true, code: true, person: { select: { document: true, legalName: true } } } },
+                    pricingTable: { select: { id: true, description: true } },
+                },
+            });
+            return { numero, updated };
+        });
         const emitterPrint = {
             name: calc.fiscalEmitter?.displayName ?? calc.fiscalEmitter?.person.legalName ?? hub.name,
             code: hub.code,
@@ -1047,26 +1046,6 @@ router.post('/:calcId/emit-minuta', authenticate, authorize('ADMIN', 'HUB'), asy
             person: emitterPerson,
             numero,
         });
-
-        const updated = await prisma.orderFreightCalculation
-            .update({
-                where: { id: calcId },
-                data: {
-                    minutaNumber: String(numero),
-                    status: 'MINUTA_EMITTED',
-                },
-                include: {
-                    emissor: { select: { id: true, name: true, code: true, person: { select: { document: true, legalName: true } } } },
-                    pricingTable: { select: { id: true, description: true } },
-                },
-            })
-            .catch(async (error: unknown) => {
-                await prisma.orderFreightCalculation.updateMany({
-                    where: { id: calcId, status: 'MINUTA_EMITTED', minutaNumber: null },
-                    data: { status: calc.status },
-                });
-                throw error;
-            });
 
         const branding = await getBrandingForFiscalEmitter(calc.fiscalEmitterId);
 
@@ -1124,7 +1103,6 @@ const emitCteHandler = (correctRejected: boolean) => async (req: AuthRequest, re
         if (calc.documentType !== 'CTE') {
             throw new AppError('Este cálculo não é do tipo CT-e. Use emit-minuta para Minuta.', 400);
         }
-        const originalCalcStatus = calc.status;
 
         const parsedCorrection = correctRejected ? retryRejectedCteSchema.safeParse(req.body) : null;
         if (parsedCorrection && !parsedCorrection.success) {
@@ -1193,6 +1171,7 @@ const emitCteHandler = (correctRejected: boolean) => async (req: AuthRequest, re
             allowedStatusesForEmit.push('CTE_PENDING_RECONCILIATION');
         }
 
+        const originalCalcStatus = calc.status;
         const previousTaxCalc = { id: calc.id, orderId: calc.orderId, cfop: calc.cfop };
         const reserve = async (tx: Prisma.TransactionClient) => {
             const ready = await tx.orderFreightCalculation.updateMany({
@@ -1220,57 +1199,38 @@ const emitCteHandler = (correctRejected: boolean) => async (req: AuthRequest, re
             throw new AppError('CT-e não está em estado elegível para envio. Recarregue o pedido e tente novamente.', 409);
         }
 
-        let numero: number;
-        try {
-            // Pula número que o legado já usou na mesma série/CNPJ (convivência): reusar = duplicidade na SEFAZ.
-            const fiscalEmitterId = calc.fiscalEmitterId;
-            const reserveNumber = fiscalEmitterId
-                ? () => getNextFiscalEmitterCteNumber(fiscalEmitterId)
-                : () => getNextCteNumber(hub.id);
-            numero = (await reserveSkippingExternal(
+        const acbrDecision = getAcbrProviderDecision(calc.fiscalEmitter?.provider ?? null, ambiente);
+        const reserveSubmission = () => prisma.$transaction(async (tx) => {
+            const numero = await reserveFreightFiscalNumber(
                 { cnpj: cteBaseInput.person.document, model: 'CTE', series: serie, environment: ambiente },
-                reserveNumber,
-            )).number;
-        } catch (error) {
-            // Não houve submissão nem criação de job; devolve a reserva para uma nova tentativa.
+                hub.id, calc.fiscalEmitterId, tx,
+            );
+            const cteInput = { ...cteBaseInput, numero } satisfies CteEmissionInput;
+            await tx.orderFreightCalculation.update({
+                where: { id: calcId, status: 'CTE_READY' },
+                data: { status: 'CTE_SENT', cteNumber: String(numero), cteSeries: serie, cteEnvironment: ambiente },
+            });
+            const emissionJob = acbrDecision.willUseAcbrHttp ? await tx.cteEmissionJob.create({
+                data: {
+                    calcId, phase: 'QUEUED', submissionGuardVersion: 1,
+                    inputSnapshot: createCteInputSnapshot(cteInput) as unknown as Prisma.InputJsonValue,
+                } as Parameters<typeof prisma.cteEmissionJob.create>[0]['data'],
+            }) : null;
+            return { cteInput, emissionJob };
+        });
+        const { cteInput, emissionJob } = await reserveSubmission().catch(async (error: unknown) => {
+            // O ajuste tributário continua salvo. A transação não consumiu um número e não deixou job.
             await prisma.orderFreightCalculation.updateMany({
                 where: { id: calcId, status: 'CTE_READY' },
                 data: { status: originalCalcStatus },
             });
             throw error;
-        }
-        const cteInput = { ...cteBaseInput, numero } satisfies CteEmissionInput;
-
-        await prisma.orderFreightCalculation.update({
-            where: { id: calcId },
-            data: {
-                status: 'CTE_SENT',
-                cteNumber: String(numero),
-                cteSeries: serie,
-                cteEnvironment: ambiente,
-            },
         });
+        const { numero } = cteInput;
 
-        const acbrDecision = getAcbrProviderDecision(calc.fiscalEmitter?.provider ?? null, ambiente);
-
-        if (acbrDecision.willUseAcbrHttp) {
-            // Caminho real ACBr: assíncrono. Cria o job de emissão e enfileira — nunca chama a ACBr aqui.
-            // Este bloco fica isolado num try/catch próprio: o calc já foi marcado CTE_SENT acima e
-            // CTE_SENT está em FISCAL_LOCKED_STATUSES (bloqueia recálculo/reemissão). Se criar o job,
-            // enfileirar ou persistir o queueJobId falhar (ex.: blip do Redis), o calc NÃO pode ficar
-            // preso em CTE_SENT — isso seria um estado órfão sem nenhuma saída via API (nem reconcile,
-            // que só aceita CTE_PENDING_RECONCILIATION, nem reemissão, bloqueada por FISCAL_LOCKED_STATUSES).
-            // Por isso, qualquer falha aqui reclassifica o calc para CTE_PENDING_RECONCILIATION — o
-            // mesmo estado "precisa de atenção humana" já usado pelo processor (markPendingReconciliation
-            // em cteEmissionProcessor.ts) — e relança o erro original para o caller ver a falha (500).
-            let emissionJob: Awaited<ReturnType<typeof prisma.cteEmissionJob.create>> | null = null;
+        if (emissionJob) {
+            // O job e seu número já estão persistidos. Uma falha ao enfileirar exige conciliação.
             try {
-                emissionJob = await prisma.cteEmissionJob.create({
-                    data: {
-                        calcId, phase: 'QUEUED', submissionGuardVersion: 1,
-                        inputSnapshot: createCteInputSnapshot(cteInput) as unknown as Prisma.InputJsonValue,
-                    } as Parameters<typeof prisma.cteEmissionJob.create>[0]['data'],
-                });
                 const queueJobId = await enqueueCteEmissionJob({ calcId, cteEmissionJobId: emissionJob.id, phaseHint: 'submit' });
                 await prisma.cteEmissionJob.update({ where: { id: emissionJob.id }, data: { queueJobId } });
             } catch (enqueueError) {
@@ -1284,15 +1244,13 @@ const emitCteHandler = (correctRejected: boolean) => async (req: AuthRequest, re
                         cteStatusReason: [calc.cteStatusReason, 'Falha ao enfileirar o CT-e. Confirme o estado no provedor e com a torre antes de tentar novamente.'].filter(Boolean).join(' '),
                     },
                 });
-                if (emissionJob) {
-                    try {
-                        await prisma.cteEmissionJob.updateMany({
-                            where: { id: emissionJob.id, phase: 'QUEUED' },
-                            data: { phase: 'PENDING_RECONCILIATION', lastError: errMessage },
-                        });
-                    } catch {
-                        // Best-effort: não deixa uma falha secundária ao marcar o job mascarar o erro original.
-                    }
+                try {
+                    await prisma.cteEmissionJob.updateMany({
+                        where: { id: emissionJob.id, phase: 'QUEUED' },
+                        data: { phase: 'PENDING_RECONCILIATION', lastError: errMessage },
+                    });
+                } catch {
+                    // Preserva o erro original se a atualização do job também falhar.
                 }
                 throw enqueueError;
             }
@@ -1308,9 +1266,7 @@ const emitCteHandler = (correctRejected: boolean) => async (req: AuthRequest, re
             res.status(202).json({
                 success: true,
                 data: updated,
-                // Não-nulo aqui: o catch acima sempre relança (nunca cai para fora do try/catch
-                // deixando `emissionJob` como null quando o bloco todo teve sucesso).
-                job: { id: emissionJob!.id, phase: emissionJob!.phase },
+                job: { id: emissionJob.id, phase: emissionJob.phase },
                 message: 'CT-e enviado para processamento assíncrono. Acompanhe o status do cálculo.',
             });
             return;
@@ -1566,37 +1522,34 @@ router.post('/:calcId/emit-dce', authenticate, authorize('ADMIN', 'HUB'), async 
             });
         }
 
-        const ready = await prisma.orderFreightCalculation.updateMany({
-            where: {
-                id: calcId,
-                orderId,
-                documentType: 'DCE',
-                status: { in: ['DRAFT', 'CALCULATED', 'DCE_REJECTED'] },
-            },
-            data: {
-                status: 'DCE_READY',
-                dceStatusReason: null,
-            },
-        });
-        if (ready.count !== 1) {
-            throw new AppError('DC-e não está em estado elegível para envio. Recarregue o pedido e tente novamente.', 409);
-        }
+        const numero = await prisma.$transaction(async (tx) => {
+            const ready = await tx.orderFreightCalculation.updateMany({
+                where: {
+                    id: calcId,
+                    orderId,
+                    documentType: 'DCE',
+                    status: { in: ['DRAFT', 'CALCULATED', 'DCE_REJECTED'] },
+                },
+                data: {
+                    status: 'DCE_READY',
+                    dceStatusReason: null,
+                },
+            });
+            if (ready.count !== 1) {
+                throw new AppError('DC-e não está em estado elegível para envio. Recarregue o pedido e tente novamente.', 409);
+            }
 
-        const numero = calc.fiscalEmitterId
-            ? await getNextFiscalEmitterDceNumber(calc.fiscalEmitterId)
-            : await getNextDceNumber(hub.id);
+            const next = await reserveFreightFiscalNumber(
+                { cnpj: dceBaseInput.person.document, model: 'DCE', series: serie, environment: ambiente },
+                hub.id, calc.fiscalEmitterId, tx,
+            );
+            await tx.orderFreightCalculation.update({
+                where: { id: calcId },
+                data: { status: 'DCE_SENT', dceNumber: String(next), dceSeries: serie, dceEnvironment: ambiente, dceStatusReason: null },
+            });
+            return next;
+        });
         const dceInput = { ...dceBaseInput, numero } satisfies CteEmissionInput;
-
-        await prisma.orderFreightCalculation.update({
-            where: { id: calcId },
-            data: {
-                status: 'DCE_SENT',
-                dceNumber: String(numero),
-                dceSeries: serie,
-                dceEnvironment: ambiente,
-                dceStatusReason: null,
-            },
-        });
 
         const providerResult = await authorizeDceWithProvider(dceInput, {
             mode: providerMode,

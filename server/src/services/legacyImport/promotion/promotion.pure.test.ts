@@ -5,6 +5,7 @@ import { driverRow, personRow, vehicleRow } from './adapters.js';
 import { contactsFromFields, extractEmails, extractPhones, normalizeLegacyPhone, resolveLegacyDocument } from './documents.js';
 import { mapLegacyPricing } from './pricingMap.js';
 import { formatSummary, summarize, toCsv } from './report.js';
+import { orderEvolution } from './orderSource.js';
 import { selectSteps } from './run.js';
 
 describe('documentos do legado', () => {
@@ -107,5 +108,32 @@ describe('relatório da promoção', () => {
         assert.throws(() => selectSteps(['clientez']), /desconhecida/);
         assert.deepEqual(selectSteps(['agentes']), []);
         assert.deepEqual(selectSteps(['tarifas', 'clientes']).map((s) => s.name), ['clientes', 'tarifas']);
+    });
+});
+
+describe('linha do tempo do pedido Lonngren', () => {
+    it('ordena pela data do evento e ignora catálogo e estorno', () => {
+        const occurrence = (id: string, description: string, flags = {}) => ({
+            id, description, appliesToDelivery: false, appliesToTransit: false, meansDelivered: false, ...flags,
+        });
+        const catalog = new Map([
+            ['10', occurrence('transito', 'Trânsito', { appliesToTransit: true })],
+            ['11', occurrence('hub', 'Desembarque realizado')],
+            ['12', occurrence('saida', 'Rota de entrega', { appliesToDelivery: true })],
+            ['13', occurrence('entrega', 'Entrega', { appliesToDelivery: true, meansDelivered: true })],
+        ]);
+        const fixture = [
+            { evolucaoid: 4, ocorrencia: 13, data: '07/12/2026', estorna_jus: 'S' },
+            { evolucaoid: 3, ocorrencia: 12, data: '06/12/2026', hr_saida: '10:30' },
+            { codigo: 13, entrega: 'S', entregue: 'S' },
+            { evolucaoid: 1, ocorrencia: 10, data: '04/12/2026', estorna_jus: 'N' },
+            { evolucaoid: 2, ocorrencia: 11, data: '05/12/2026' },
+            { evolucaoid: 5, ocorrencia: 99, data: '08/12/2026', descricao: 'Observação sem código conhecido' },
+        ];
+        const result = orderEvolution(fixture.map((data, index) => ({ id: String(index), legacyKey: String(index), data })), catalog, new Date('2026-12-03'));
+        assert.deepEqual(result.events.map((event) => [event.id, event.status, event.occurrenceTypeId]), [
+            ['1', 'IN_TRANSIT', 'transito'], ['2', 'AT_HUB', 'hub'], ['3', 'OUT_FOR_DELIVERY', 'saida'], ['5', null, null],
+        ]);
+        assert.equal(result.unknown, true);
     });
 });

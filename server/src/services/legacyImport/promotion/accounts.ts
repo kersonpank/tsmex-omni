@@ -36,7 +36,7 @@ export const promoteClients: PromotionHandler = async (ctx) => {
     const reject = (row: LegacySourceRow, key: string, detail: string) => outcomes.push({ entity: 'clientes', legacyKey: row.legacyKey, key, result: 'rejected', detail });
 
     const groups = new Map<string, { rows: LegacySourceRow[] }>();
-    for (const row of await loadLegacyRows('clientes')) {
+    for (const row of await loadLegacyRows('clientes', ctx.incremental?.changedSince)) {
         const code = text(row.data, 'codigo');
         if (!code) { reject(row, '', 'cliente sem código no legado'); continue; }
         (groups.get(code) ?? groups.set(code, { rows: [] }).get(code)!).rows.push(row);

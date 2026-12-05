@@ -3,6 +3,12 @@ import { after, before, describe, it } from 'node:test';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../../lib/prisma.js';
 import { listInvoiceableOrders, summarizeUnbilledFreight } from '../../billing/invoiceableOrders.js';
+import { archiveLegacyRows, parseLegacyExport } from '../legacyArchive.js';
+import { completeManifest } from '../../manifestLifecycle.js';
+import { getNextOrderNumber } from '../../orderSequence.js';
+import { TSM_OWN_NUMBER_FLOOR } from '../../orderNumberFloor.js';
+import { getNextFiscalEmitterMinutaNumber, getNextMinutaNumber, reserveFreightFiscalNumber } from '../../freightEmission.js';
+import { reserveNextMdfeNumber } from '../../acbr/mdfeNumbering.js';
 import { legacyArchiveTestLock } from '../legacyArchiveTestLock.js';
 import { cnpjFrom, cpfFrom } from './promotion.testkit.js';
 import { promoteLegacyArchive } from './run.js';
@@ -38,7 +44,9 @@ const source: FixtureRow[] = [
         desnom: order.desnom, desedt: recipient, tpdocdes: '1', descid: 'São Luís', desuf: 'MA', desibge: '2111300',
     }]),
     ['cat_ocorrencias', 'ocorrencias', { items: [{ codigo: occurrenceCode, descricao: 'Entrega', entrega: 'S', entregue: 'S' }] }],
-    ['pedido_evolucao', `${delivered}|1`, { pedido: delivered, descricao: 'Entrega confirmada PRC', entregue: '12/01/2026', ocorrencia_edi: occurrenceCode }],
+    ['pedido_evolucao', `${delivered}|800`, { pedido: delivered, evolucaoid: '800', descricao: 'Entrega confirmada PRC', data: '12/01/2026', ocorrencia: occurrenceCode }],
+    ['pedido_evolucao', `${delivered}|1`, { pedido: delivered, codigo: '1', descricao: 'Catálogo indevido', entrega: 'S', entregue: 'S' }],
+    ['pedido_evolucao', `${pending}|1`, { pedido: pending, codigo: '1', descricao: 'Catálogo indevido', entrega: 'S', entregue: 'S' }],
     ['pedido_coleta', `${delivered}|1`, { pedido: delivered, observacao: 'PRC coleta' }],
     ['notas', 'nf', { pedido: delivered, numero: '991', chave_nfe: nfKey, valor: '999,42', peso: '50.3', dtemissao: '09/01/2026' }],
     ['ctes', 'prc-cte', { codigo_auto: 'prc-cte', pedido: oldCte, empresa: 'GRU', numero: '456', dt_emissao: '2026-01-12', duplicata: 'PRC-1', total: '100.25', frete_valor: '95.00' }],
@@ -51,7 +59,7 @@ const source: FixtureRow[] = [
     ['viagem_capa', 'prc-trip', { veiculo: 'PRC1D23', mt_documento: driver, dt_saida: '2026-11-20', dt_chegada: '2026-11-21', km_saida: '200', km_chegada: '300' }],
     ['viagem_itens', 'prc-trip', { notas: [{ pedido: delivered }], ctes: [{ sequencial: 'prc-cte', pedido: oldCte }] }],
     ['viagem_mdfes', 'prc-trip', { manifestos: [
-        { manifid: 'prc-mdfe', chave: mdfeKey, status: 'AUTORIZADO', protocolo: '1110001' },
+        { manifid: 'prc-mdfe', chave: mdfeKey, status: 'A', protocolo: '1110001' },
         { manifid: 'prc-mdfe2', chave: cancelledMdfeKey, status: 'CANCELADO' },
     ] }],
     ['financeiro_receitas', 'prc-paid', { ...title, codigo: 'prc-paid', documento: 'PRC-1', pago: '150,25', dtpago: '2026-01-28' }],
@@ -61,7 +69,7 @@ const source: FixtureRow[] = [
     ['financeiro_receitas', 'prc-cancelled', { ...title, codigo: 'prc-cancelled', documento: 'PRC-3', historico: 'CTRC(s):MIN-123', status: 'C', pago: '150.25' }],
 ];
 
-const archived = source.map(([entity, key, data]) => ({ entity, legacyKey: ['pedido_pessoas', 'ctes', 'viagem_capa', 'viagem_itens', 'viagem_mdfes', 'financeiro_receitas'].includes(entity) ? key : `tst-prc-${key}`, rowHash: key, searchText: '', data }));
+const archived = source.map(([entity, key, data]) => ({ entity, legacyKey: ['pedido_pessoas', 'pedido_evolucao', 'ctes', 'viagem_capa', 'viagem_itens', 'viagem_mdfes', 'financeiro_receitas'].includes(entity) ? key : `tst-prc-${key}`, rowHash: key, searchText: '', data }));
 
 const refs = codes.map((code) => `legado:pedido:${code}`);
 const demands = () => prisma.demand.findMany({ where: { sourceType: 'LEGACY', externalReference: { in: refs } }, include: {
@@ -132,11 +140,12 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
     it('promove pedidos, fretes, viagem e títulos, preserva as filas e atualiza revisões', async () => {
         const first = await promoteLegacyArchive({ ...opts, dryRun: false });
         assert.equal(first.outcomes.filter((row) => row.entity === 'pedidos' && row.result === 'created').length, 4);
-        assert.ok(first.outcomes.some((row) => row.entity === 'pedidos' && row.result === 'rejected' && row.legacyKey === `tst-prc-${collision}`));
+        assert.ok(first.outcomes.some((row) => row.entity === 'pedidos' && row.result === 'rejected' && row.legacyKey === `tst-prc-${collision}` && /número já usado por pedido criado no TSM/.test(row.detail ?? '')));
         assert.ok(first.outcomes.some((row) => row.entity === 'ctes' && row.result === 'rejected' && /AP/.test(row.detail ?? '')));
         const rows = new Map((await demands()).map((row) => [String(row.orderNumber), row]));
-        assert.deepEqual([delivered, oldCte, pending, cancelled].map((code) => rows.get(code)?.order?.status), ['DELIVERED', 'DELIVERED', 'PENDING', 'CANCELLED']);
+        assert.deepEqual([delivered, oldCte, pending, cancelled].map((code) => rows.get(code)?.order?.status), ['DELIVERED', 'IN_TRANSIT', 'PENDING', 'CANCELLED']);
         assert.equal(rows.has(outOfPeriod), false);
+        assert.equal(rows.get(pending)?.order?.history.length, 0);
         const deliveredDemand = rows.get(delivered)!;
         const deliveredOrder = deliveredDemand.order!;
         assert.equal(deliveredOrder.intakeMode, 'LEGADO');
@@ -151,7 +160,7 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
         assert.ok(deliveredDemand.client?.accountId);
         assert.equal(deliveredDemand.client?.user.active, false);
         assert.match(deliveredDemand.client?.user.email ?? '', /@comercial\.tsmex\.local$/);
-        assert.equal((await prisma.orderSequenceConfig.findUniqueOrThrow({ where: { id: 'global' } })).lastNumber, Math.max(sequenceBefore, Number(cancelled)));
+        assert.equal((await prisma.orderSequenceConfig.findUniqueOrThrow({ where: { id: 'global' } })).lastNumber, Math.max(sequenceBefore, TSM_OWN_NUMBER_FLOOR));
 
         const ctes = rows.get(oldCte)!.order!.freightCalculations;
         const cte = ctes.find((calc) => calc.legacyRef === 'legado:cte:prc-cte')!;
@@ -165,12 +174,12 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
         const trip = await prisma.manifest.findUniqueOrThrow({ where: { legacyRef: 'legado:viagem:prc-trip' }, include: {
             fiscalDocuments: true, legs: true, driver: true, vehicleAssignments: { include: { vehicleUnit: true } },
         } });
-        assert.equal(trip.status, 'COMPLETED');
-        assert.equal(trip.completedAt?.toISOString().slice(0, 10), '2026-11-21');
+        assert.equal(trip.status, 'IN_PROGRESS');
+        assert.equal(trip.completedAt, null);
         assert.equal(trip.driver?.document, driver);
         assert.equal(trip.vehicleAssignments[0]?.vehicleUnit?.plate, 'PRC1D23');
         assert.deepEqual(new Set(trip.fiscalDocuments.map((doc) => `${doc.documentType}:${doc.status}:${doc.accessKey}`)), new Set([
-            `MDFE:CLOSED:${mdfeKey}`, `MDFE:CANCELLED:${cancelledMdfeKey}`,
+            `MDFE:AUTHORIZED:${mdfeKey}`, `MDFE:CANCELLED:${cancelledMdfeKey}`,
         ]));
         assert.deepEqual(new Set(trip.legs.map((leg) => leg.orderId)), new Set([deliveredOrder.id, rows.get(oldCte)!.order!.id]));
 
@@ -200,4 +209,186 @@ describe('promoção do histórico Lonngren nas entidades do TSM', () => {
         assert.equal(revised.nfValue, 1000.42);
         assert.equal(revised.order?.invoicesRel[0]?.id, deliveredOrder.invoicesRel[0].id);
     });
+    it('recorta pedidos e fretes pela sua janela e reavalia baixas de títulos em uma janela maior', async () => {
+        const { outcomes } = await promoteLegacyArchive({
+            ...opts, dryRun: false, only: ['pedidos', 'ctes', 'faturas'],
+            incremental: {
+                changedSince: new Date(),
+                windows: { pedidos: '2026-11-01', ctes: '2026-11-01', financeiro_receitas: '2025-12-01' },
+            },
+        });
+        assert.deepEqual(outcomes.filter((row) => row.entity === 'pedidos').map((row) => row.key), [pending]);
+        assert.ok(outcomes.some((row) => row.entity === 'ctes' && row.group === 'minutas' && row.legacyKey === 'prc-min-pending'));
+        assert.ok(outcomes.every((row) => row.legacyKey !== 'prc-cte'));
+        assert.ok(outcomes.some((row) => row.entity === 'faturas' && row.legacyKey === 'prc-paid'));
+    });
+
+    it('substitui a evolução pelo ID e apaga apenas o histórico legado obsoleto', async () => {
+        const seeded = (await demands()).find((demand) => demand.orderNumber === Number(delivered))!.order!;
+        await prisma.orderHistory.createMany({ data: [
+            { id: 'legado:evolucao:prc-catalogo-antigo', orderId: seeded.id, eventType: 'NOTE', description: 'Catálogo indevido' },
+            { id: 'tsm-prc-native', orderId: seeded.id, eventType: 'NOTE', description: 'Evento do TSM' },
+        ] });
+        const body = JSON.stringify({
+            evolucao: [{ evolucaoid: '800', pedido: delivered, descricao: 'Entrega confirmada PRC', data: '12/01/2026', ocorrencia: occurrenceCode }],
+            ocorrencias: [{ codigo: '1', entrega: 'S' }, { codigo: '2', entregue: 'S' }],
+        });
+        const snapshot = parseLegacyExport(body, { collection: 'evolucao' });
+        const result = await archiveLegacyRows('pedido_evolucao', snapshot, {
+            keyColumn: 'evolucaoid', keyPrefix: delivered, replaceId: { value: delivered, whole: false },
+        });
+        assert.equal(result.removed, 1);
+        assert.ok(await prisma.legacyRecord.findUnique({ where: { entity_legacyKey: { entity: 'pedido_evolucao', legacyKey: `${pending}|1` } } }));
+        assert.ok(await prisma.legacyRecord.findFirst({ where: { entity: 'pedido_coleta' } }));
+        await promoteLegacyArchive({ ...opts, dryRun: false, only: ['pedidos'] });
+        const history = await prisma.orderHistory.findMany({ where: { orderId: seeded.id } });
+        assert.deepEqual(new Set(history.filter((event) => !event.id.startsWith('legado:coleta:')).map((event) => event.description)),
+            new Set(['Entrega confirmada PRC', 'Evento do TSM']));
+        assert.equal(history.find((event) => event.description === 'Entrega confirmada PRC')?.eventType, 'DELIVERED');
+        const removed = await archiveLegacyRows('pedido_evolucao', [], { keyColumn: 'evolucaoid', keyPrefix: delivered, replaceId: { value: delivered, whole: false } });
+        assert.equal(removed.removed, 1);
+        await promoteLegacyArchive({ ...opts, dryRun: false, only: ['pedidos'] });
+        assert.equal(await prisma.orderHistory.count({ where: { orderId: seeded.id, id: { startsWith: 'legado:evolucao:' } } }), 0);
+        assert.ok(await prisma.orderHistory.findUnique({ where: { id: 'tsm-prc-native' } }));
+    });
+
+    it('acompanha o F do Lonngren e preserva viagem encerrada pelo TSM', async () => {
+        const where = { legacyRef: 'legado:viagem:prc-trip' };
+        const trip = async () => prisma.manifest.findUniqueOrThrow({ where, include: { fiscalDocuments: true } });
+        const origin = async (status: string) => prisma.legacyRecord.update({
+            where: { entity_legacyKey: { entity: 'viagem_mdfes', legacyKey: 'prc-trip' } },
+            data: { data: { manifestos: [{ manifid: 'prc-mdfe', chave: mdfeKey, status }] } },
+        });
+        await origin('F');
+        await promoteLegacyArchive({ ...opts, dryRun: false, only: ['viagens'] });
+        assert.equal((await trip()).status, 'COMPLETED');
+        assert.equal((await trip()).fiscalDocuments.find((doc) => doc.accessKey === mdfeKey)?.status, 'CLOSED');
+        await origin('A');
+        await promoteLegacyArchive({ ...opts, dryRun: false, only: ['viagens'] });
+        const open = await trip();
+        assert.equal(open.status, 'IN_PROGRESS');
+        const prior = await prisma.operationSettings.findUnique({ where: { id: 'global' } });
+        const setCutover = (legacyCutoverAt: Date | null) => prisma.operationSettings.upsert({
+            where: { id: 'global' }, create: { legacyCutoverAt }, update: { legacyCutoverAt },
+        });
+        try {
+            await setCutover(null);
+            await assert.rejects(() => completeManifest(open.id, { userId: 'admin-prc', role: 'ADMIN' }), /Registre a virada/);
+            await setCutover(new Date('2026-01-01T00:00:00Z'));
+            await completeManifest(open.id, { userId: 'admin-prc', role: 'ADMIN' });
+            assert.equal((await trip()).status, 'COMPLETED');
+            assert.equal((await prisma.fiscalClosureTask.findUnique({ where: { manifestId: open.id } }))?.status, 'PENDING');
+        } finally {
+            if (prior) await setCutover(prior.legacyCutoverAt);
+            else await prisma.operationSettings.delete({ where: { id: 'global' } });
+        }
+        await prisma.manifestFiscalDocument.update({ where: { id: open.fiscalDocuments.find((doc) => doc.accessKey === mdfeKey)!.id }, data: { status: 'CLOSED', closedAt: opts.now } });
+        const rerun = await promoteLegacyArchive({ ...opts, dryRun: false, only: ['viagens'] });
+        assert.ok(rerun.outcomes.some((row) => row.result === 'unchanged' && /encerrado pelo TSM/.test(row.detail ?? '')));
+        assert.equal((await trip()).fiscalDocuments.find((doc) => doc.accessKey === mdfeKey)?.closedAt?.toISOString(), opts.now.toISOString());
+    });
+
+    it('reserva pedido e minuta no piso e bloqueia série fiscal sem consumir números', async () => {
+        const hub = await prisma.hub.findUniqueOrThrow({ where: { code: 'PRC-TEST' } });
+        const person = await prisma.person.findUniqueOrThrow({ where: { document: payer } });
+        const previousSettings = await prisma.operationSettings.findUnique({ where: { id: 'global' } });
+        const emitter = await prisma.fiscalEmitter.create({
+            data: { personId: person.id, hubId: hub.id, lastMinutaNumber: 10, environment: 'PRODUCAO', lastCteNumber: 454 },
+        });
+        const scope = { cnpj: payer, model: 'CTE' as const, series: 1, environment: 'PRODUCAO' as const };
+        const nextCte = () => prisma.$transaction((tx) => reserveFreightFiscalNumber(scope, hub.id, emitter.id, tx));
+        const setCutover = (legacyCutoverAt: Date | null) => prisma.operationSettings.upsert({
+            where: { id: 'global' }, update: { legacyCutoverAt }, create: { legacyCutoverAt },
+        });
+        const blocked = (error: unknown) => !!error && typeof error === 'object' && 'statusCode' in error && error.statusCode === 422;
+        try {
+            await prisma.orderSequenceConfig.update({ where: { id: 'global' }, data: { lastNumber: 100 } });
+            await prisma.hub.update({ where: { id: hub.id }, data: { lastMinutaNumber: 70 } });
+            assert.equal(await getNextOrderNumber(), 1_000_001);
+            assert.equal(await getNextMinutaNumber(hub.id), 1_000_001);
+            assert.equal(await getNextFiscalEmitterMinutaNumber(emitter.id), 1_000_001);
+            await setCutover(null);
+            await assert.rejects(nextCte, blocked);
+            await assert.rejects(() => reserveNextMdfeNumber(emitter.id), blocked);
+            assert.equal((await prisma.fiscalEmitter.findUniqueOrThrow({ where: { id: emitter.id } })).lastCteNumber, 454);
+            await setCutover(new Date('2026-01-01T00:00:00Z'));
+            await assert.rejects(nextCte, /Lonngren está à frente/);
+            await assert.rejects(() => reserveNextMdfeNumber(emitter.id), /Lonngren está à frente/);
+            await prisma.fiscalEmitter.update({ where: { id: emitter.id }, data: { lastCteNumber: 456, lastMdfeNumber: 1 } });
+            assert.equal(await nextCte(), 457);
+            assert.deepEqual(await reserveNextMdfeNumber(emitter.id), { nMDF: 2, serie: 1 });
+            await setCutover(null);
+            await prisma.fiscalEmitter.update({ where: { id: emitter.id }, data: { mdfeSeries: 2, lastMdfeNumber: 0 } });
+            await assert.rejects(() => reserveNextMdfeNumber(emitter.id), /Até a virada do Lonngren/);
+            assert.equal((await prisma.fiscalEmitter.findUniqueOrThrow({ where: { id: emitter.id } })).lastMdfeNumber, 0);
+        } finally {
+            if (previousSettings) await setCutover(previousSettings.legacyCutoverAt);
+            else await prisma.operationSettings.delete({ where: { id: 'global' } });
+            await prisma.fiscalEmitter.delete({ where: { id: emitter.id } });
+        }
+    });
+
+    it('importa entregas sem MDF-e próprio, vincula a cobertura por pedido e acompanha a chegada no próximo sync', async () => {
+        const departure = '02/12/2026';
+        const recent = 'prc-delivery-recent';
+        const old = 'prc-delivery-old';
+        const monthStart = new Date('2026-12-01T03:00:00Z');
+        const deliveryRows: FixtureRow[] = [
+            ['viagens', `${recent}|unused`, { numero: recent, dtsaida: departure, dtchegada: '', mdfesit: '' }],
+            ['viagem_capa', recent, { coleta_entrega: 'Entrega', dt_saida: departure, itens: [{ sequencial: 'prc-cte' }, { pedido: pending }] }],
+            ['viagens', old, { numero: old, dtsaida: '03/02/2021', rota: 'Entregas locais', mdfesit: '' }],
+        ];
+        const deliveryRefs = [recent, old].map((number) => `legado:viagem:${number}`);
+        const alternateKey = '5'.repeat(44);
+        const previousDetail = { entity: 'viagem_mdfes', legacyKey: 'prc-trip' };
+        const archivedDetail = await prisma.legacyRecord.findUniqueOrThrow({ where: { entity_legacyKey: previousDetail } });
+        const authorizedMdfe = await prisma.externalFiscalDocument.findUniqueOrThrow({ where: { accessKey: mdfeKey } });
+        const findTrip = (number: string) => prisma.manifest.findUniqueOrThrow({
+            where: { legacyRef: `legado:viagem:${number}` }, include: { legs: { include: { order: true } }, fiscalDocuments: true, fiscalClosureTask: true },
+        });
+        try {
+            await prisma.legacyRecord.createMany({ data: deliveryRows.map(([entity, legacyKey, data]) => ({ entity, legacyKey, data, rowHash: legacyKey, searchText: '' })) });
+            const tripOpts = { ...opts, dryRun: false, only: ['viagens'] };
+            const first = await promoteLegacyArchive(tripOpts);
+            const opened = await findTrip(recent);
+            assert.deepEqual([opened.tripType, opened.status, opened.completedAt, opened.fiscalDocuments, opened.fiscalClosureTask], ['DELIVERY', 'IN_PROGRESS', null, [], null]);
+            assert.deepEqual(Object.fromEntries(opened.legs.map((leg) => [leg.order.demandId, [leg.legType, leg.legacyCoveringMdfeKey]])), {
+                [(await demands()).find((demand) => demand.orderNumber === Number(oldCte))!.id]: ['ENTREGA', mdfeKey],
+                [(await demands()).find((demand) => demand.orderNumber === Number(pending))!.id]: ['ENTREGA', null],
+            });
+            const historical = await findTrip(old);
+            assert.deepEqual([historical.tripType, historical.status, historical.arrivedAt, historical.completedAt, historical.fiscalDocuments], ['DELIVERY', 'COMPLETED', null, null, []]);
+            assert.match(first.outcomes.find((row) => row.key === historical.legacyRef)?.detail ?? '', /sem chegada registrada no Lonngren/);
+
+            await prisma.externalFiscalDocument.update({ where: { accessKey: mdfeKey }, data: {
+                xml: `<mdfeProc><MDFe><infMDFe><infDoc><infMunDescarga><infCTe><chCTe>${cteKey}</chCTe></infCTe></infMunDescarga></infDoc></infMDFe></MDFe></mdfeProc>`,
+            } });
+            await prisma.externalFiscalDocument.create({ data: {
+                model: 'MDFE', emitterCnpj: payer, series: 1, number: 2, environment: 'PRODUCAO', accessKey: alternateKey,
+                issuedAt: authorizedMdfe.issuedAt, authorizedAt: authorizedMdfe.authorizedAt, protocol: authorizedMdfe.protocol, xml: '<synthetic/>', xmlSha256: 'synthetic',
+            } });
+            await prisma.legacyRecord.update({ where: { entity_legacyKey: previousDetail }, data: { data: { manifestos: [
+                { manifid: 'prc-mdfe', chave: mdfeKey, status: 'A' }, { manifid: 'prc-mdfe-alternate', chave: alternateKey, status: 'F' },
+            ] } } });
+            const incremental = { changedSince: monthStart, windows: { viagens: '2026-12-01' } };
+            const again = await promoteLegacyArchive({ ...tripOpts, incremental });
+            assert.equal(again.outcomes.find((row) => row.key === opened.legacyRef)?.result, 'unchanged');
+            await prisma.legacyRecord.update({ where: { entity_legacyKey: { entity: 'viagem_capa', legacyKey: recent } }, data: {
+                data: { ...deliveryRows[1][2], dt_chegada: '04/12/2026', hr_chegada: '08:10' },
+            } });
+            await promoteLegacyArchive({ ...tripOpts, incremental });
+            const closed = await findTrip(recent);
+            assert.equal(closed.status, 'COMPLETED');
+            assert.equal(closed.completedAt?.toISOString(), '2026-12-04T11:10:00.000Z');
+            assert.equal(closed.legs.find((leg) => leg.legacyCoveringMdfeKey)?.legacyCoveringMdfeKey, mdfeKey);
+            assert.deepEqual([closed.fiscalDocuments, closed.fiscalClosureTask], [[], null]);
+        } finally {
+            await prisma.externalFiscalDocument.deleteMany({ where: { accessKey: alternateKey } });
+            await prisma.externalFiscalDocument.update({ where: { accessKey: mdfeKey }, data: { xml: authorizedMdfe.xml } });
+            await prisma.legacyRecord.update({ where: { entity_legacyKey: previousDetail }, data: { data: archivedDetail.data as Prisma.InputJsonValue } });
+            await prisma.manifest.deleteMany({ where: { legacyRef: { in: deliveryRefs } } });
+            await prisma.legacyRecord.deleteMany({ where: { OR: deliveryRows.map(([entity, legacyKey]) => ({ entity, legacyKey })) } });
+        }
+    });
+
 });

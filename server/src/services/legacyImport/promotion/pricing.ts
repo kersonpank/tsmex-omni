@@ -72,7 +72,7 @@ class RouteResolver {
 export const promoteRoutes: PromotionHandler = async (ctx) => {
     const resolver = await new RouteResolver(ctx).init();
     const outcomes: PromotionOutcome[] = [];
-    for (const r of await loadLegacyRows('rotas')) {
+    for (const r of await loadLegacyRows('rotas', ctx.incremental?.changedSince)) {
         const route = routeFromRow(r.data);
         if (!route) { outcomes.push({ entity: 'rotas', legacyKey: r.legacyKey, key: '', result: 'rejected', detail: 'rota sem nome' }); continue; }
         const { created } = await resolver.ensure(route);
@@ -135,7 +135,7 @@ async function promoteTables(ctx: PromotionContext, entity: string, items: Table
 }
 
 export const promoteGeneralTables: PromotionHandler = async (ctx) => {
-    const rows = await loadLegacyRows('tarifas');
+    const rows = await loadLegacyRows('tarifas', ctx.incremental?.changedSince);
     return promoteTables(ctx, 'tarifas', rows.map((row) => ({
         row, code: `legado:tarifas:${row.legacyKey}`, type: 'GENERAL' as const,
         routeCode: text(row.data, 'rota'), routeName: text(row.data, 'rotadescr'),
@@ -143,7 +143,7 @@ export const promoteGeneralTables: PromotionHandler = async (ctx) => {
 };
 
 export const promoteClientTables: PromotionHandler = async (ctx) => {
-    const rows = await loadLegacyRows('tabelas_clientes');
+    const rows = await loadLegacyRows('tabelas_clientes', ctx.incremental?.changedSince);
     return promoteTables(ctx, 'tabelas_clientes', rows.map((row) => ({
         row, code: `legado:tabelas_clientes:${row.legacyKey}`, type: 'SPECIAL' as const,
         document: resolveLegacyDocument(row.data.cnpj_cpf)?.document,

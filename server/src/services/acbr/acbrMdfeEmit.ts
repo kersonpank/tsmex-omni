@@ -1,3 +1,4 @@
+import { closeExternalMdfe } from '../fiscal/mdfe/externalClosure.js';
 import prisma from '../../lib/prisma.js';
 import { buildMdfeProdPred, nfeProducts } from './mdfeProdPred.js';
 import { type CargoInsuranceEmitter } from './mdfeCargoInsurance.js';
@@ -18,6 +19,7 @@ import { acbrFetchJson } from './acbrHttp.js';
 import { putAcbrEmpresaMdfeConfig } from './acbrEmpresa.js';
 import { cleanIe } from './acbrCteMapper.js';
 import { calculateMdfeCheckDigit, generateCMdf, isDefinitiveMdfeRejection, reserveNextMdfeNumber } from './mdfeNumbering.js';
+import { assertCteMdfeCutover } from '../fiscal/external/numberingStatus.js';
 import { linkVehicleInclude, manifestVehicleAssignmentsInclude } from '../vehicleUnitService.js';
 import { ciotDispensaTerceiroWarning } from '../manifestCiotDispensa.js';
 import { compositionIssues, describeUnitIssues, resolveManifestComposition } from '../vehicleUnitRules.js';
@@ -355,6 +357,8 @@ export async function emitMdfeViaAcbr(manifestId: string, referencia: string, un
     if (!manifest?.hub || (!manifest.fiscalEmitter?.person && !manifest.hub.person)) {
         return { ok: false, error: 'Viagem sem emitente fiscal com CNPJ para emitir MDF-e.' };
     }
+    const emit = (manifest.fiscalEmitter?.person ?? manifest.hub.person)!;
+    await assertCteMdfeCutover(prisma, emit.document);
     const composition = manifest.link ? resolveManifestComposition(manifest) : null;
     if (!manifest.link || !composition?.traction) {
         return { ok: false, error: 'Manifesto sem Link com placa do veículo (obrigatório para MDF-e rodoviário).' };
@@ -393,8 +397,6 @@ export async function emitMdfeViaAcbr(manifestId: string, referencia: string, un
         return { ok: false, error: 'CIOT ainda não emitido para este manifesto. Emita o CIOT antes do MDF-e (ou registre dispensa justificada).' };
     }
 
-    // Emitente explícito da viagem (Fatia C) tem prioridade; senão cai no Hub de origem (compat).
-    const emit = (manifest.fiscalEmitter?.person ?? manifest.hub.person)!;
     const missingEmitter = missingMdfeEmitterData(emit);
     if (missingEmitter.length) return { ok: false, error: `Complete os dados do emitente para o MDF-e: ${missingEmitter.join(', ')}.` };
     // Antes de reservar número: a SEFAZ recusa com certeza MDF-e sem CIOT para transportador contratado.
@@ -426,7 +428,7 @@ export async function emitMdfeViaAcbr(manifestId: string, referencia: string, un
     let fallbackEmitter: (CargoInsuranceEmitter & AtmEmitterConfig & { mdfeCargoTotalsSource: MdfeCargoTotalsSource }) | null = null;
     if (!manifest.fiscalEmitter && manifest.hubId) {
         const fe = await prisma.fiscalEmitter.findFirst({
-            where: { hubId: manifest.hubId, active: true },
+            where: { hubId: manifest.hubId, active: true, person: { document: emit.document } },
             orderBy: [{ defaultForHub: 'desc' }, { updatedAt: 'desc' }],
             select: { id: true, environment: true, cargoInsurerName: true, cargoInsurerCnpj: true, cargoInsurancePolicyNumber: true, averbacaoProvider: true, atmCode: true, atmUser: true, atmPasswordEncrypted: true, atmEnvironment: true, mdfeCargoTotalsSource: true },
         });
@@ -890,7 +892,8 @@ export async function encerrarMdfeViaAcbr(manifestId: string, docId?: string): P
     }
     if (doc.environment !== 'PRODUCAO' && doc.environment !== 'HOMOLOGACAO') return { ok: false, error: 'Ambiente original do MDF-e desconhecido; confira no provedor antes de encerrar.' };
     const apiId = mdfeProviderDocId(doc);
-    if (!apiId) {
+    const legacy = doc.rawResponse as { legacyRef?: string; unloadCity?: string } | null;
+    if (!apiId && !legacy?.legacyRef) {
         return { ok: false, error: 'MDF-e autorizado sem id interno da ACBr registrado — não é possível encerrar via API.' };
     }
 
@@ -899,16 +902,32 @@ export async function encerrarMdfeViaAcbr(manifestId: string, docId?: string): P
     const docUf = mdfeDocumentUf(doc);
     const groups = docUf ? allGroups.filter((group) => groupUf(group) === docUf) : allGroups;
     const lastGroup = groups[groups.length - 1];
-    const city = lastGroup?.destHub?.city ?? lastGroup?.destCity ?? null;
-    const state = lastGroup?.destHub?.state ?? lastGroup?.destState ?? null;
-    if (!city || !state) {
-        return { ok: false, error: `Sem cidade/UF de destino${docUf ? ` na UF ${docUf}` : ''} para registrar o encerramento do MDF-e.` };
-    }
+    const trip = !lastGroup && legacy?.legacyRef ? await prisma.manifest.findUnique({
+        where: { id: manifestId }, select: { destinationCity: true, destinationState: true, destinationCityIbgeCode: true },
+    }) : null;
+    const city = lastGroup?.destHub?.city ?? lastGroup?.destCity ?? (legacy?.unloadCity || trip?.destinationCity);
+    const state = lastGroup?.destHub?.state ?? lastGroup?.destState ?? docUf ?? trip?.destinationState;
 
     const apiEnv: AcbrFiscalEnvironment = doc.environment === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO';
 
     try {
-        const cMun = await requireSelectedIbge(city, state, lastGroup?.destHub?.cityIbgeCode ?? lastGroup?.destCityIbgeCode ?? null);
+        const fallbackIbge = trip && city === trip.destinationCity && state === trip.destinationState ? trip.destinationCityIbgeCode : null;
+        const ibge = lastGroup?.destHub?.cityIbgeCode ?? lastGroup?.destCityIbgeCode ?? fallbackIbge;
+        if (!apiId) {
+            const municipality = ibge ? await requireSelectedIbge(city, state, ibge) : null;
+            const result = await closeExternalMdfe(doc, { municipality, city });
+            if (!result.ok) return result;
+            await prisma.manifestFiscalDocument.update({
+                where: { id: doc.id },
+                data: {
+                    status: 'CLOSED', closedAt: result.closedAt,
+                    rawResponse: { ...legacy, closureProtocol: result.protocol, closureSource: 'TSM' },
+                },
+            });
+            return { ok: true };
+        }
+        if (!city || !state) return { ok: false, error: `Sem cidade/UF de destino${docUf ? ` na UF ${docUf}` : ''} para registrar o encerramento do MDF-e.` };
+        const cMun = await requireSelectedIbge(city, state, ibge);
         const dtEnc = new Date().toISOString().slice(0, 10);
         await acbrFetchJson(`/mdfe/${apiId}/encerramento`, {
             method: 'POST',

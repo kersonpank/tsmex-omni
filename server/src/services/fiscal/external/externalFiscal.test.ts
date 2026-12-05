@@ -4,7 +4,7 @@ import type { Prisma } from '@prisma/client';
 import prisma from '../../../lib/prisma.js';
 import { isValidAccessKey, parseFiscalXml } from './parseFiscalXml.js';
 import { importExternalFiscalXml, externalNumberingSummary } from './importExternalFiscal.js';
-import { reserveSkippingExternal } from './externalNumbering.js';
+import { assertSeriesFreeFromLegacy } from './numberingStatus.js';
 
 const CNPJ = '11222333000181';
 
@@ -79,7 +79,6 @@ describe('documentos fiscais externos (legado)', () => {
     before(async () => { await prisma.externalFiscalDocument.deleteMany({ where: { emitterCnpj: CNPJ } }); });
     after(async () => {
         await prisma.externalFiscalDocument.deleteMany({ where: { emitterCnpj: CNPJ } });
-        await prisma.systemAlert.deleteMany({ where: { category: 'FISCAL_NUMBERING_CONFLICT' } });
     });
 
     it('lê CT-e autorizado: chave, série, número, ambiente, tomador e valor', () => {
@@ -115,19 +114,29 @@ describe('documentos fiscais externos (legado)', () => {
         assert.deepEqual(summary.map((r) => [r.model, r.series, r.lastNumber, r.count]), [['CTE', 1, 100, 1]]);
     });
 
-    it('reserva pula números do legado na mesma série e alerta; outra série/ambiente não colide', async () => {
+    it('bloqueia por CNPJ até a virada e depois compara modelo, série e ambiente', async () => {
         await importExternalFiscalXml(cteXml(1, 101));
-        await importExternalFiscalXml(cteXml(1, 102));
-        let counter = 99;
         const scope = { cnpj: CNPJ, model: 'CTE' as const, series: 1, environment: 'PRODUCAO' as const };
-        const r1 = await reserveSkippingExternal(scope, async () => ++counter);
-        assert.deepEqual(r1, { number: 103, skipped: [100, 101, 102] });
-        const alert = await prisma.systemAlert.findFirst({ where: { category: 'FISCAL_NUMBERING_CONFLICT', status: 'OPEN' } });
-        assert.equal(alert?.severity, 'WARNING');
-
-        let other = 99;
-        assert.deepEqual(await reserveSkippingExternal({ ...scope, series: 2 }, async () => ++other), { number: 100, skipped: [] });
-        let homolog = 99;
-        assert.deepEqual(await reserveSkippingExternal({ ...scope, environment: 'HOMOLOGACAO' }, async () => ++homolog), { number: 100, skipped: [] });
+        const message = /Até a virada do Lonngren, CT-e\/MDF-e deste CNPJ são emitidos só no Lonngren\. Registre a virada em Sistema → Legado\./;
+        const prior = await prisma.operationSettings.findUnique({ where: { id: 'global' } });
+        const setCutover = (legacyCutoverAt: Date | null) => prisma.operationSettings.upsert({
+            where: { id: 'global' }, create: { legacyCutoverAt }, update: { legacyCutoverAt },
+        });
+        try {
+            await setCutover(null);
+            await assert.rejects(assertSeriesFreeFromLegacy(prisma, { ...scope, series: 2 }, 120), message);
+            await assert.rejects(assertSeriesFreeFromLegacy(prisma, { ...scope, environment: 'HOMOLOGACAO' }, 120), message);
+            await assert.rejects(assertSeriesFreeFromLegacy(prisma, { ...scope, model: 'MDFE' }, 120), message);
+            await assertSeriesFreeFromLegacy(prisma, { ...scope, cnpj: '11111111111111' }, 1);
+            await setCutover(new Date('2026-01-01T00:00:00Z'));
+            await assert.rejects(assertSeriesFreeFromLegacy(prisma, scope, 101), /Lonngren está à frente/);
+            await assertSeriesFreeFromLegacy(prisma, scope, 102);
+            await assertSeriesFreeFromLegacy(prisma, { ...scope, series: 2 }, 1);
+            await assertSeriesFreeFromLegacy(prisma, { ...scope, environment: 'HOMOLOGACAO' }, 1);
+            await assertSeriesFreeFromLegacy(prisma, { ...scope, model: 'MDFE' }, 1);
+        } finally {
+            if (prior) await setCutover(prior.legacyCutoverAt);
+            else await prisma.operationSettings.delete({ where: { id: 'global' } });
+        }
     });
 });

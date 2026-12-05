@@ -8,7 +8,8 @@ export const CATALOG_ENTITIES = ['cat_situacoes', 'cat_pagamentos', 'cat_ativida
 type CatalogEntity = typeof CATALOG_ENTITIES[number];
 
 const cached = new WeakMap<PromotionContext, ReturnType<typeof readCatalogs>>();
-const plannedOccurrences = new WeakMap<PromotionContext, Map<string, string>>();
+type Occurrence = { id: string; description: string; appliesToDelivery: boolean; appliesToTransit: boolean; meansDelivered: boolean };
+const plannedOccurrences = new WeakMap<PromotionContext, Map<string, Occurrence>>();
 
 async function readCatalogs() {
     const entries = await Promise.all(CATALOG_ENTITIES.map(async (entity) => {
@@ -55,9 +56,14 @@ const senderKinds = { COB: 'COBRANCA', COT: 'COTACAO', CTE: 'DOCUMENTO_FISCAL' }
 export const promoteRegistryCatalogs: PromotionHandler = async (ctx) => {
     const { catalogs } = await registryCatalogs(ctx);
     const outcomes: PromotionOutcome[] = [];
-    const planned = new Map<string, string>();
+    const planned = new Map<string, Occurrence>();
     if (ctx.dryRun) plannedOccurrences.set(ctx, planned);
+    const changed = ctx.incremental ? await prisma.legacyRecord.findMany({
+        where: { entity: { in: [...CATALOG_ENTITIES] }, updatedAt: { gte: ctx.incremental.changedSince } }, select: { entity: true },
+    }) : null;
+    const changedEntities = changed && new Set(changed.map((row) => row.entity));
     for (const entity of CATALOG_ENTITIES) {
+        if (changedEntities && !changedEntities.has(entity)) continue;
         const rows = catalogs.get(entity) ?? [];
         for (const [index, row] of rows.entries()) {
             if ('totregs' in row) continue;
@@ -80,7 +86,7 @@ export const promoteRegistryCatalogs: PromotionHandler = async (ctx) => {
                     };
                     const id = await write.save(current, data, (data) => write.tx.occurrenceType.create({ data: { code, ...data } }),
                         (id, data) => write.tx.occurrenceType.update({ where: { id }, data }), Object.keys(data) as Array<keyof typeof data>);
-                    if (ctx.dryRun) planned.set(keyOf(code) ?? code, id);
+                    if (ctx.dryRun) planned.set(keyOf(code) ?? code, { id, ...data });
                     return { key: code, exists: !!current };
                 }
                 if (entity === 'cat_relacoes') {
@@ -101,7 +107,9 @@ export const promoteRegistryCatalogs: PromotionHandler = async (ctx) => {
     return outcomes;
 };
 
-export async function occurrenceIds(ctx: PromotionContext) {
-    const current = await prisma.occurrenceType.findMany({ select: { code: true, id: true } });
-    return new Map([...current.map(({ code, id }) => [keyOf(code) ?? code, id] as const), ...(plannedOccurrences.get(ctx) ?? [])]);
+export async function orderOccurrences(ctx: PromotionContext) {
+    const current = await prisma.occurrenceType.findMany({
+        select: { code: true, id: true, description: true, appliesToDelivery: true, appliesToTransit: true, meansDelivered: true },
+    });
+    return new Map([...current.map(({ code, ...occurrence }) => [keyOf(code) ?? code, occurrence] as const), ...(plannedOccurrences.get(ctx) ?? [])]);
 }

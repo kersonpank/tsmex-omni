@@ -1,3 +1,4 @@
+import { TSM_OWN_NUMBER_FLOOR, TSM_OWN_NUMBER_FLOOR_MESSAGE } from '../services/orderNumberFloor.js';
 import { Router, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import prisma from '../lib/prisma.js';
@@ -804,7 +805,7 @@ router.get('/order-sequence', authenticate, authorize('ADMIN'), async (req: Auth
         const config = await prisma.orderSequenceConfig.upsert({
             where: { id: 'global' },
             update: {},
-            create: { id: 'global', lastNumber: 0 },
+            create: { id: 'global', lastNumber: TSM_OWN_NUMBER_FLOOR },
         });
 
         res.json({
@@ -820,7 +821,7 @@ router.get('/order-sequence', authenticate, authorize('ADMIN'), async (req: Auth
 router.patch('/order-sequence', authenticate, authorize('ADMIN'), async (req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         const schema = z.object({
-            lastNumber: z.number().int().min(0),
+            lastNumber: z.number().int().min(TSM_OWN_NUMBER_FLOOR, TSM_OWN_NUMBER_FLOOR_MESSAGE),
         });
 
         const data = schema.parse(req.body);

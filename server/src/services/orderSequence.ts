@@ -1,15 +1,15 @@
-import { Prisma } from '@prisma/client';
+import type { Prisma } from '@prisma/client';
 import prisma from '../lib/prisma.js';
 
-/**
- * Obtém o próximo número sequencial de pedido (global, único no sistema).
- * Incrementa OrderSequenceConfig.lastNumber atomicamente e retorna o número atribuído.
- */
+import { TSM_OWN_NUMBER_FLOOR } from './orderNumberFloor.js';
+
 export async function getNextOrderNumber(tx: Prisma.TransactionClient = prisma): Promise<number> {
-    const config = await tx.orderSequenceConfig.update({
-        where: { id: 'global' },
-        data: { lastNumber: { increment: 1 } },
-        select: { lastNumber: true },
-    });
+    const [config] = await tx.$queryRaw<Array<{ lastNumber: number }>>`
+        INSERT INTO "OrderSequenceConfig" (id, "lastNumber", "updatedAt")
+        VALUES ('global', ${TSM_OWN_NUMBER_FLOOR + 1}, CURRENT_TIMESTAMP)
+        ON CONFLICT (id) DO UPDATE
+        SET "lastNumber" = GREATEST("OrderSequenceConfig"."lastNumber", ${TSM_OWN_NUMBER_FLOOR}) + 1, "updatedAt" = CURRENT_TIMESTAMP
+        RETURNING "lastNumber"
+    `;
     return config.lastNumber;
 }

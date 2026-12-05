@@ -47,7 +47,8 @@ async function main() {
     }
     const reportPath = arg('--report') ?? `import-fiscal-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.csv`;
 
-    const files = await listXml(path.resolve(dir));
+    const fileList = arg('--file-list');
+    const files = fileList ? JSON.parse(await readFile(fileList, 'utf8')) as string[] : await listXml(path.resolve(dir));
     const loaded: Array<{ file: string; xml: string; isEvent: boolean }> = [];
     for (const file of files) {
         const xml = await readFile(file, 'utf8');
@@ -96,7 +97,7 @@ async function main() {
     console.log(`${dryRun ? '[dry-run] ' : ''}arquivos: ${files.length}`);
     for (const [k, v] of Object.entries(counts).sort()) console.log(`  ${k}: ${v}`);
     console.log(`relatório de conferência: ${reportPath}`);
-    if (!dryRun) {
+    if (!dryRun && !fileList) {
         console.log('maior número por emitente/modelo/série/ambiente (confira antes de configurar o TSM):');
         for (const r of await externalNumberingSummary()) {
             console.log(`  ${r.emitterCnpj} ${r.model} série ${r.series} ${r.environment}: último ${r.lastNumber} (${r.count} docs, último em ${r.lastIssuedAt?.toISOString().slice(0, 10) ?? '-'})`);

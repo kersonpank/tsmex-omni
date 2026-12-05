@@ -166,7 +166,7 @@ router.get('/numbering', ...adminOnly, async (_req: AuthRequest, res: Response, 
 /** XML importado + histórico do legado (o que estiver mais à frente). */
 async function numberingSources() {
     const [xml, archive] = await Promise.all([externalNumberingSummary(), legacyArchiveNumberingSummary()]);
-    return mergeSeriesSummaries(xml, archive);
+    return mergeSeriesSummaries(xml.flatMap((row) => row.model === 'DCE' ? [] : [{ ...row, model: row.model }]), archive);
 }
 
 const continueSchema = z.object({

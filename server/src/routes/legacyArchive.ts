@@ -11,6 +11,54 @@ import { buildLegacyDossier, legacyFacets } from '../services/legacyImport/legac
 const router = Router();
 router.use(authenticate, authorize('ADMIN'));
 
+const cutoverFields = { legacyCutoverAt: true, legacyCutoverBy: true, legacySyncScheduled: true } as const;
+
+router.get('/sync-runs', async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { limit } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(10) }).parse(req.query);
+        const [runs, settings] = await Promise.all([
+            prisma.legacySyncRun.findMany({ take: limit, orderBy: [{ startedAt: 'desc' }, { id: 'desc' }] }),
+            prisma.operationSettings.findUnique({ where: { id: 'global' }, select: { legacySyncScheduled: true } }),
+        ]);
+        const override = process.env.LEGADO_SYNC_ATIVO;
+        const scheduleActive = override === undefined ? settings?.legacySyncScheduled ?? null : override === 'true';
+        res.json({ success: true, data: { runs, scheduleActive } });
+    } catch (error) { next(error); }
+});
+
+async function cutoverView(settings: { legacyCutoverAt: Date | null; legacyCutoverBy: string | null } | null) {
+    const userId = settings?.legacyCutoverBy ?? null;
+    const user = userId ? await prisma.user.findUnique({
+        where: { id: userId }, select: { email: true, person: { select: { legalName: true } } },
+    }) : null;
+    return { at: settings?.legacyCutoverAt ?? null, by: user?.person?.legalName || user?.email || userId };
+}
+
+router.get('/cutover', async (_req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const settings = await prisma.operationSettings.findUnique({ where: { id: 'global' }, select: cutoverFields });
+        res.json({ success: true, data: await cutoverView(settings) });
+    } catch (error) { next(error); }
+});
+
+router.put('/cutover', async (req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        const { at } = z.object({ at: z.string().datetime({ offset: true }) }).parse(req.body);
+        const legacyCutoverAt = new Date(at);
+        if (legacyCutoverAt > new Date()) throw new AppError('Informe o horário em que o Lonngren parou de emitir, sem data futura.', 422);
+        const data = { legacyCutoverAt, legacyCutoverBy: req.user!.id };
+        const row = await prisma.operationSettings.upsert({ where: { id: 'global' }, create: data, update: data, select: cutoverFields });
+        res.json({ success: true, data: await cutoverView(row) });
+    } catch (error) { next(error); }
+});
+
+router.delete('/cutover', async (_req: AuthRequest, res: Response, next: NextFunction) => {
+    try {
+        await prisma.operationSettings.updateMany({ where: { id: 'global' }, data: { legacyCutoverAt: null, legacyCutoverBy: null } });
+        res.json({ success: true, data: { at: null, by: null } });
+    } catch (error) { next(error); }
+});
+
 router.get('/summary', async (_req: AuthRequest, res: Response, next: NextFunction) => {
     try {
         res.json({ success: true, data: await legacyArchiveSummary() });

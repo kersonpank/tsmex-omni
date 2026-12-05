@@ -366,6 +366,7 @@ router.get('/:id', authenticate, async (req: AuthRequest, res: Response, next: N
                     id: leg.id,
                     orderId: leg.orderId,
                     legType: leg.legType,
+                    legacyCoveringMdfeKey: leg.legacyCoveringMdfeKey,
                     destHubId: leg.destHubId,
                     stopId: leg.stopId,
                     completedAt: leg.completedAt,

@@ -1599,7 +1599,34 @@ export interface LegacyDossier {
 }
 
 /** Histórico do sistema legado guardado no TSM (tudo que foi exportado de lá). */
+export type LegacySyncCounts = { created: number; updated: number; unchanged: number };
+export interface LegacySyncRun {
+    id: string;
+    tier: 'HOURLY' | 'DAILY';
+    trigger: 'manual' | 'schedule';
+    startedAt: string;
+    finishedAt: string | null;
+    status: 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'SKIPPED';
+    requests: number;
+    filesChanged: number;
+    archive: Record<string, LegacySyncCounts & { removed: number }>;
+    promotion: Record<string, LegacySyncCounts & { rejected: number }>;
+    error: string | null;
+}
+export interface LegacySyncOverview {
+    runs: LegacySyncRun[];
+    scheduleActive: boolean | null;
+}
+export interface LegacyCutover {
+    at: string | null;
+    by: string | null;
+}
+
 export const legacyArchiveApi = {
+    syncRuns: async (limit = 10) => (await api.get<ApiResponse<LegacySyncOverview>>('/legacy-archive/sync-runs', { params: { limit } })).data,
+    cutover: async () => (await api.get<ApiResponse<LegacyCutover>>('/legacy-archive/cutover')).data,
+    recordCutover: async (at: string) => (await api.put<ApiResponse<LegacyCutover>>('/legacy-archive/cutover', { at })).data,
+    undoCutover: async () => (await api.delete<ApiResponse<LegacyCutover>>('/legacy-archive/cutover')).data,
     summary: async () => {
         const response = await api.get<ApiResponse<Array<{ entity: string; count: number; lastImportAt: string | null }>>>('/legacy-archive/summary');
         return response.data;

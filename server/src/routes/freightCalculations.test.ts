@@ -45,6 +45,10 @@ describe('freightCalculations routes (preflight + emit-cte)', () => {
         calcUpdate: prisma.orderFreightCalculation.update,
         hubFindUnique: prisma.hub.findUnique,
         fiscalEmitterUpdate: prisma.fiscalEmitter.update,
+        fiscalEmitterFind: prisma.fiscalEmitter.findUniqueOrThrow,
+        queryRaw: prisma.$queryRaw,
+        operationSettingsFind: prisma.operationSettings.findUnique,
+        externalFiscalFind: prisma.externalFiscalDocument.findFirst,
         cteJobCreate: prisma.cteEmissionJob.create,
         transaction: prisma.$transaction,
         historyCreate: prisma.orderHistory.create,
@@ -301,6 +305,12 @@ describe('freightCalculations routes (preflight + emit-cte)', () => {
         })) as unknown) as typeof prisma.user.findUnique;
 
         prisma.$transaction = (async (fn: any) => fn(prisma)) as any;
+        prisma.$queryRaw = (async () => []) as any;
+        prisma.fiscalEmitter.findUniqueOrThrow = (async () => ({
+            lastCteNumber: 54, lastDceNumber: 0, cteSeries: 1, environment: 'HOMOLOGACAO',
+        })) as any;
+        prisma.operationSettings.findUnique = (async () => null) as any;
+        prisma.externalFiscalDocument.findFirst = (async () => null) as any;
         prisma.orderHistory.create = (async () => ({})) as any;
         prisma.order.findUnique = ((async () => mockOrder) as unknown) as typeof prisma.order.findUnique;
         prisma.hub.findUnique = ((async () => mockHub) as unknown) as typeof prisma.hub.findUnique;
@@ -355,6 +365,10 @@ describe('freightCalculations routes (preflight + emit-cte)', () => {
         prisma.orderFreightCalculation.update = original.calcUpdate;
         prisma.hub.findUnique = original.hubFindUnique;
         prisma.fiscalEmitter.update = original.fiscalEmitterUpdate;
+        prisma.fiscalEmitter.findUniqueOrThrow = original.fiscalEmitterFind;
+        prisma.$queryRaw = original.queryRaw;
+        prisma.operationSettings.findUnique = original.operationSettingsFind;
+        prisma.externalFiscalDocument.findFirst = original.externalFiscalFind;
         prisma.cteEmissionJob.create = original.cteJobCreate;
         prisma.$transaction = original.transaction;
         prisma.orderHistory.create = original.historyCreate;
@@ -449,6 +463,40 @@ describe('freightCalculations routes (preflight + emit-cte)', () => {
             delete (mockOrder as Record<string, unknown>).remetentePersonId;
             prisma.customerTerms.findUnique = termsFindUnique;
             prisma.cteEmissionJob.create = jobCreate;
+        }
+    });
+
+    it('POST /emit-minuta só emite e reserva número depois da virada', async () => {
+        const calcId = 'calc-minuta-coexistencia';
+        calcById.set(calcId, { ...calcById.get(calcValidId), id: calcId, documentType: 'MINUTA', minutaNumber: null, fiscalEmitterId: null, fiscalEmitter: null });
+        const queryRaw = prisma.$queryRaw;
+        const settingsFind = prisma.operationSettings.findUnique;
+        const identityFind = prisma.visualIdentity.findUnique;
+        const externalFind = prisma.externalFiscalDocument.findFirst;
+        let reservations = 0;
+        prisma.externalFiscalDocument.findFirst = (async () => ({ id: 'cte-lonngren' })) as any;
+        prisma.$queryRaw = (async () => { reservations++; return [{ lastMinutaNumber: 1_000_001 }]; }) as typeof prisma.$queryRaw;
+        prisma.visualIdentity.findUnique = (async () => null) as typeof prisma.visualIdentity.findUnique;
+        try {
+            const response = await httpJson<{ error: string }>(
+                baseUrl, `/api/orders/${orderId}/freight-calculations/${calcId}/emit-minuta`, token, { method: 'POST', body: '{}' },
+            );
+            assert.equal(response.status, 422);
+            assert.match(response.body.error, /as minutas deste CNPJ são emitidas só no Lonngren/);
+            assert.equal(reservations, 0);
+            assert.equal(calcById.get(calcId)?.status, 'DRAFT');
+            prisma.operationSettings.findUnique = (async () => ({ legacyCutoverAt: new Date('2026-01-01T00:00:00Z') })) as any;
+            const afterCutover = await httpJson<{ data: { status: string; minutaNumber: string } }>(
+                baseUrl, `/api/orders/${orderId}/freight-calculations/${calcId}/emit-minuta`, token, { method: 'POST', body: '{}' },
+            );
+            assert.equal(afterCutover.status, 200);
+            assert.deepEqual([afterCutover.body.data.status, afterCutover.body.data.minutaNumber, reservations], ['MINUTA_EMITTED', '1000001', 1]);
+        } finally {
+            prisma.$queryRaw = queryRaw;
+            prisma.operationSettings.findUnique = settingsFind;
+            prisma.visualIdentity.findUnique = identityFind;
+            prisma.externalFiscalDocument.findFirst = externalFind;
+            calcById.delete(calcId);
         }
     });
 

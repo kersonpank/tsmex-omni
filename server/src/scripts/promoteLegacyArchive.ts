@@ -8,7 +8,7 @@
  * A promoção é idempotente. `--dry-run` produz o relatório completo sem gravar.
  * O CSV do relatório contém CPF/CNPJ (dado pessoal): mantenha fora do git.
  */
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import prisma from '../lib/prisma.js';
 import { formatSummary, summarize, toCsv } from '../services/legacyImport/promotion/report.js';
 import { promoteLegacyArchive } from '../services/legacyImport/promotion/run.js';
@@ -27,12 +27,24 @@ async function main() {
     const only = arg('--only')?.split(',').map((s) => s.trim()).filter(Boolean);
     const report = arg('--report');
     const from = arg('--from');
+    const refreshDays = arg('--trip-refresh-days');
     const hubMapArg = arg('--hub-map');
     const hubMap = hubMapArg ? parseHubMap(hubMapArg) : undefined;
     console.log(dryRun ? 'SIMULAÇÃO: nada será gravado.' : 'Promovendo o histórico do legado no TSM.');
-    const { outcomes, skipped } = await promoteLegacyArchive({ dryRun, only, from, hubMap, log: (m) => console.log(m) });
+    const scopeFile = arg('--incremental');
+    const scope = scopeFile ? JSON.parse(await readFile(scopeFile, 'utf8')) as { changedSince: string; windows: Record<string, string> } : undefined;
+    const incremental = scope ? { ...scope, changedSince: new Date(scope.changedSince) } : undefined;
+    if (incremental && (!Number.isFinite(+incremental.changedSince) || Object.values(incremental.windows).some((day) => !/^\d{4}-\d{2}-01$/.test(day) || !Number.isFinite(+new Date(day))))) {
+        throw new Error('Janela incremental inválida.');
+    }
+    const { outcomes, skipped } = await promoteLegacyArchive({
+        dryRun, only, from, hubMap, incremental, tripRefreshDays: refreshDays === undefined ? undefined : Number(refreshDays), log: (m) => console.log(m),
+    });
     console.log(`\n${dryRun ? 'Resultado da simulação' : 'Resultado'}:`);
-    console.log(formatSummary(summarize(outcomes)));
+    const summary = summarize(outcomes);
+    console.log(formatSummary(summary));
+    const summaryFile = arg('--counts-file');
+    if (summaryFile) await writeFile(summaryFile, JSON.stringify(Object.fromEntries(summarize(outcomes.map((row) => ({ ...row, entity: row.group ?? row.entity }))).map(({ entity, counts }) => [entity, counts]))), 'utf8');
     for (const s of skipped) console.log(`${s.entity}: não promovido — ${s.reason}`);
     if (report) {
         await writeFile(report, toCsv(outcomes), 'utf8');
