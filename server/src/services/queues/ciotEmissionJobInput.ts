@@ -5,14 +5,19 @@ import prisma from '../../lib/prisma.js';
 import { AppError } from '../../middleware/errorHandler.js';
 import { requireSelectedIbge } from '../selectedCity.js';
 import { manifestRouteCities } from '../manifestAnttSuggestion.js';
-import { normalizeEfreteEnvironment, resolveCiotContratante, resolveMatrizCnpj, type EfreteEmitter, type EfreteEnvironment } from '../efrete/efreteConfig.js';
+import { normalizeEfreteEnvironment, resolveCiotContratante, resolveMatrizCnpj, type EfreteEnvironment } from '../efrete/efreteConfig.js';
 import { getCiotJobEmitterId, resolveCiotFiscalEmitter } from '../efrete/ciotFiscalEmitter.js';
 import { resolveCiotRouteCeps } from '../efrete/ciotRouteCeps.js';
 import { digits, normalizeEfreteRntrc, normalizeEfreteAddressNumber, normalizeEfreteCep, splitPhone } from '../efrete/efreteUtil.js';
 import type { CiotMapperInput, CiotRequestData, CiotTipoViagemApi } from '../efrete/efreteCiotMapper.js';
+import { ciotOperationEnvironment, type CiotEmitter, type CiotProviderInput } from '../ciotProvider.js';
 
 /** Formato persistido em `CiotEmissionJob.requestData` — Carta Frete + campos que só existem no Fracionado. */
-export type StoredCiotRequestData = CiotRequestData & { contratantesCargaFracionada?: string[]; fiscalEmitterId?: string };
+export type StoredCiotRequestData = CiotRequestData & {
+    contratantesCargaFracionada?: string[];
+    fiscalEmitterId?: string;
+    ailogContratanteDocument?: string;
+};
 
 /** Mesma extração no preflight da rota e no worker. */
 export function ciotNotasFiscaisFromLegs(legs: Array<{ order?: { demand?: {
@@ -60,9 +65,9 @@ export async function buildCiotEmissionInputForJob(
     ciotEmissionJobId: string,
     deps: BuildCiotEmissionInputDeps = {},
 ): Promise<{
-    mapperInput: CiotMapperInput;
+    mapperInput: CiotProviderInput;
     environment: EfreteEnvironment;
-    emitter: EfreteEmitter;
+    emitter: CiotEmitter;
 }> {
     const db = deps.prisma ?? prisma;
     const resolveIbge = deps.resolveIbgeMunicipio ?? requireSelectedIbge;
@@ -100,14 +105,13 @@ export async function buildCiotEmissionInputForJob(
         throw new AppError(message, 400);
     }
 
-    const efreteEnvironment = job.environment === 'PRODUCAO' || job.environment === 'HOMOLOGACAO'
-        ? job.environment
-        : fiscalEmitter.efreteEnvironment;
+    const ailog = job.provider === 'AILOG';
+    const efreteEnvironment = ciotOperationEnvironment(job.provider ?? 'EFRETE', fiscalEmitter, job.environment);
     const environment = normalizeEfreteEnvironment(efreteEnvironment);
     const contratanteDoc = digits(fiscalEmitter.person.document).padStart(14, '0').slice(0, 14);
-    const matrizCnpj = resolveMatrizCnpj(contratanteDoc, environment);
+    const matrizCnpj = ailog ? contratanteDoc : resolveMatrizCnpj(contratanteDoc, environment);
     const integradorPerson = matrizCnpj === contratanteDoc ? null : await (deps.ensureIntegratorPerson ?? ensureEfreteIntegratorPerson)(environment);
-    const contratantePerson = resolveCiotContratante(fiscalEmitter.person, integradorPerson, environment);
+    const contratantePerson = ailog ? fiscalEmitter.person : resolveCiotContratante(fiscalEmitter.person, integradorPerson, environment);
 
     const { origin, destination } = manifestRouteCities(manifest);
     const origemMunicipio = await resolveIbge(origin.city, origin.state, origin.ibge);
@@ -115,7 +119,9 @@ export async function buildCiotEmissionInputForJob(
     if (!destination.city || !destination.state) throw new AppError('CIOT sem destino canônico: informe cidade e UF no manifesto ou em uma parada.', 400);
     const destinoMunicipio = await resolveIbge(destination.city, destination.state, destination.ibge);
 
-    const routeCeps = resolveCiotRouteCeps({ manifest, emitterPerson: fiscalEmitter.person, destinatario: (job.requestData as StoredCiotRequestData | null)?.destinatario });
+    const routeCeps = resolveCiotRouteCeps({
+        manifest, emitterPerson: fiscalEmitter.person, destinatario: (job.requestData as StoredCiotRequestData | null)?.destinatario,
+    }, ailog);
 
     const linkDoc = digits(manifest.link.document);
     const driverDoc = digits(manifest.driver.document);
@@ -126,8 +132,11 @@ export async function buildCiotEmissionInputForJob(
 
     const tipoViagem = tipoViagemToApi[job.tipoViagem];
     const requestData = job.requestData as unknown as StoredCiotRequestData;
+    if (ailog && requestData.ailogContratanteDocument !== contratanteDoc) {
+        throw new AppError('O CNPJ do emitente mudou desde o enfileiramento do CIOT AILOG. Confira o emitente fiscal e tente de novo.', 400);
+    }
 
-    const mapperInput: CiotMapperInput = {
+    const mapperInput: CiotProviderInput = {
         tipoViagem,
         idOperacaoCliente: job.idOperacaoCliente,
         matrizCnpj,
@@ -153,8 +162,19 @@ export async function buildCiotEmissionInputForJob(
         veiculos,
         ...(tipoViagem === 'Fracionado' ? { contratantesCargaFracionada: requestData.contratantesCargaFracionada ?? [] } : {}),
         requestData: { ...requestData, composicaoVeicular: composition.traction?.wheelType === 'Cavalo' && composition.trailers.length > 0 },
+        ...(ailog ? { ailog: {
+            nomeContratado: manifest.link.person?.legalName ?? manifest.link.name,
+            nomeMotorista: manifest.driver.person?.legalName ?? manifest.driver.name,
+            veiculos: composition.units,
+            origem: origin,
+            destino: destination,
+            inicioPrevisto: manifest.plannedDepartureAt,
+        } } : {}),
     };
 
     const { id, efreteUser, efretePasswordEncrypted } = fiscalEmitter;
-    return { mapperInput, environment, emitter: { id, efreteEnvironment, efreteUser, efretePasswordEncrypted } };
+    return { mapperInput, environment, emitter: {
+        id, efreteEnvironment, efreteUser, efretePasswordEncrypted,
+        ...(ailog ? { ailogEnvironment: efreteEnvironment, ailogAccessKeyEncrypted: fiscalEmitter.ailogAccessKeyEncrypted } : {}),
+    } };
 }

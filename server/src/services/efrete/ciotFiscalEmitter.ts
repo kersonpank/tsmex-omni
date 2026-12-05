@@ -11,6 +11,7 @@ export async function resolveCiotFiscalEmitter(
     const id = fiscalEmitterId ?? manifest.fiscalEmitterId;
     const select = {
         id: true, hubId: true, efreteEnvironment: true, efreteUser: true, efretePasswordEncrypted: true,
+        ciotProvider: true, ailogEnvironment: true, ailogAccessKeyEncrypted: true,
         rntrc: true, mdfeCargoTotalsSource: true, person: true,
     } as const;
     if (id) return emitters.findUnique({ where: { id }, select });

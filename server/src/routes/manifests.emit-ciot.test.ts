@@ -131,6 +131,73 @@ async function request(body: unknown) {
     });
 }
 
+it('enfileira AILOG com ambiente e emitente fixos, sem usar configuração e-Frete', async () => {
+    const previousKey = process.env.FISCAL_SECRET_KEY;
+    try {
+        process.env.FISCAL_SECRET_KEY = 'ailog-route-fiscal-secret-ailog-route';
+        const key = 'credencial-ailog-de-teste';
+        const encrypted = sealSecret(key);
+        Object.assign(manifest.fiscalEmitter, { ciotProvider: 'AILOG', ailogEnvironment: 'PRODUCAO', ailogAccessKeyEncrypted: encrypted });
+        process.env.EFRETE_HOMOLOGACAO_INTEGRADOR_CNPJ = '123';
+        const response = await request(requestBody());
+        assert.equal(response.status, 418, await response.text());
+        assert.equal(createdJobs[0].provider, 'AILOG');
+        assert.equal(createdJobs[0].environment, 'PRODUCAO');
+        assert.equal(createdJobs[0].requestData.ailogContratanteDocument, emitterDocument);
+        assert.ok(!JSON.stringify(createdJobs[0]).includes(key));
+        assert.ok(!JSON.stringify(createdJobs[0]).includes(encrypted));
+    } finally {
+        if (previousKey === undefined) delete process.env.FISCAL_SECRET_KEY;
+        else process.env.FISCAL_SECRET_KEY = previousKey;
+    }
+});
+
+it('cancela na AILOG pelo número e ambiente do job após troca da configuração do emitente', async () => {
+    const local: Array<() => void> = [];
+    const mockMethod = (model: any, method: string, implementation: (...args: any[]) => any) => {
+        const original = model[method];
+        let calls = 0;
+        model[method] = (...args: any[]) => { calls += 1; return implementation(...args); };
+        local.push(() => { model[method] = original; });
+        return { mock: { callCount: () => calls } };
+    };
+    const previousKey = process.env.FISCAL_SECRET_KEY;
+    process.env.FISCAL_SECRET_KEY = 'ailog-route-fiscal-secret-ailog-route';
+    try {
+        const code = '560000617007';
+        const doc = { id: 'doc-1', number: code, environment: null, fiscalEmitterId: 'emitter-id', manifest };
+        mockMethod(prisma.manifestFiscalDocument, 'findFirst', async () => doc);
+        const update = mockMethod(prisma.manifestFiscalDocument, 'update', async () => doc);
+        mockMethod(prisma.ciotEmissionJob, 'findFirst', async ({ where }: any) => {
+            assert.equal(where.codigoIdentificacaoOperacao, code);
+            return { provider: 'AILOG', environment: 'HOMOLOGACAO', tipoViagem: 'FRACIONADO' };
+        });
+        mockMethod(prisma.fiscalEmitter, 'findUnique', async () => ({
+            ...manifest.fiscalEmitter, ciotProvider: 'EFRETE', ailogEnvironment: 'PRODUCAO', ailogAccessKeyEncrypted: sealSecret('ailog-cancel-test'),
+        }));
+        const localFetch = globalThis.fetch;
+        const calls: unknown[] = [];
+        mockMethod(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+            if (url.startsWith(baseUrl)) return localFetch(url, init);
+            assert.equal(url, 'https://way-hml.webrouter.com.br/AilogBankService/api/ciot/v3/cancelar');
+            calls.push(JSON.parse(String(init.body)));
+            return Response.json({ idOperacaoTransporte: code, protocolo: 'CANCELADO-1' });
+        });
+        const response = await fetch(`${baseUrl}/api/manifests/${manifestId}/cancel-ciot-trip`, {
+            method: 'POST',
+            headers: { authorization: `Bearer ${jwt.sign({ userId: 'admin-id' }, secret)}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ justificativa: 'Ajuste operacional' }),
+        });
+        assert.equal(response.status, 200, await response.text());
+        assert.deepEqual(calls, [{ idOperacaoTransporte: code, motivo: 'Ajuste operacional' }]);
+        assert.equal(update.mock.callCount(), 1);
+    } finally {
+        for (const restore of local.reverse()) restore();
+        if (previousKey === undefined) delete process.env.FISCAL_SECRET_KEY;
+        else process.env.FISCAL_SECRET_KEY = previousKey;
+    }
+});
+
 it('GET antt-floor simula o piso com os eixos da composição sem gravar valores', async () => {
     manifest.vehicleAssignments = [{ slot: 0, vehicleUnit: { ...unit(), axles: 3 } }, { slot: 1, vehicleUnit: { ...unit('TRAILER', 'AFY2E46'), axles: 4 } }];
     const response = await fetch(`${baseUrl}/api/manifests/${manifestId}/antt-floor?tipoCarga=5&distanceKm=2950&altoDesempenho=false`, {

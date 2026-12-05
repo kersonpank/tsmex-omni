@@ -6,8 +6,8 @@ type PaymentAccount = { pixKey?: string | null; bankCode?: string | null; agency
 type Agreement = { freteBruto: number; adiantamento: number; pedagio: number; saldoLiquido: number };
 
 export function persistedCiotContratante(raw: unknown): string | null {
-    const payload = raw as { Contratante?: { CpfOuCnpj?: string }; MatrizCNPJ?: string } | null;
-    for (const value of [payload?.Contratante?.CpfOuCnpj, payload?.MatrizCNPJ]) {
+    const payload = raw as { Contratante?: { CpfOuCnpj?: string }; MatrizCNPJ?: string; contratante?: { documento?: string } } | null;
+    for (const value of [payload?.Contratante?.CpfOuCnpj, payload?.MatrizCNPJ, payload?.contratante?.documento]) {
         const document = digits(value);
         if ([11, 14].includes(document.length)) return document;
     }

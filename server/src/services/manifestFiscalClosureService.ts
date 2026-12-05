@@ -1,5 +1,5 @@
 import prisma from '../lib/prisma.js';
-import { encerrarCiot } from './efrete/efreteCiotEmit.js';
+import { createCiotProvider } from './ciotProvider.js';
 import { getCiotJobEmitterId, resolveCiotFiscalEmitter } from './efrete/ciotFiscalEmitter.js';
 import { encerrarMdfeViaAcbr } from './acbr/acbrMdfeEmit.js';
 import { createOrMergeSystemAlert } from './systemAlertService.js';
@@ -29,10 +29,10 @@ export async function closeFiscalDocumentsForCompletedManifest(manifestId: strin
                 if (!doc.number) {
                     throw new Error('CIOT autorizado sem número (codigoIdentificacaoOperacao) — não é possível encerrar.');
                 }
-                const previousJob = doc.environment && doc.fiscalEmitterId ? null : await prisma.ciotEmissionJob.findFirst({
+                const previousJob = await prisma.ciotEmissionJob.findFirst({
                     where: { manifestId, phase: 'DONE', codigoIdentificacaoOperacao: doc.number },
                     orderBy: { createdAt: 'desc' },
-                    select: { environment: true, requestData: true },
+                    select: { provider: true, environment: true, requestData: true },
                 });
                 // O e-Frete recusa o encerramento sem o peso transportado ("Verifique se peso da carga é maior que zero").
                 const trip = await prisma.manifest.findUnique({ where: { id: manifestId }, select: { totalWeight: true, fiscalEmitterId: true, hubId: true } });
@@ -45,7 +45,8 @@ export async function closeFiscalDocumentsForCompletedManifest(manifestId: strin
                     const legs = await prisma.orderLeg.findMany({ where: { manifestId }, select: { orderId: true, order: { select: { demand: { select: { weight: true } } } } } });
                     weight = sumDistinctOrderWeight(legs);
                 }
-                await encerrarCiot(doc.number, emitter, doc.environment ?? previousJob?.environment ?? null, weight);
+                const provider = createCiotProvider(previousJob?.provider, emitter, doc.environment ?? previousJob?.environment ?? null);
+                await provider.close({ codigoIdentificacaoOperacao: doc.number, protocoloServico: doc.protocol ?? undefined }, weight);
             } else {
                 // Um MDF-e por UF: cada documento é encerrado com a UF e o município de descarga DELE.
                 const result = await encerrarMdfeViaAcbr(manifestId, doc.id);
@@ -78,7 +79,7 @@ export async function closeFiscalDocumentsForCompletedManifest(manifestId: strin
                 hubId: await originHubIdOfManifest(manifestId),
                 dueAt: dueIn(DEFAULT_DUE_HOURS.FISCAL_CLOSURE),
                 title: `Encerramento de ${doc.documentType} pendente — manifesto ${manifestId.slice(0, 8)}`,
-                message: `Falha ao encerrar automaticamente ao concluir a viagem: ${message}. Encerre manualmente pelo canal do provider (console eFrete/ACBr) e atualize o documento.`,
+                message: `Falha ao encerrar automaticamente ao concluir a viagem: ${message}. Encerre manualmente pelo canal do provedor do documento e atualize o registro.`,
                 context: { manifestId, documentId: doc.id, documentType: doc.documentType },
                 dedupMatch: (ctx) => ctx.manifestId === manifestId && ctx.documentId === doc.id,
             });

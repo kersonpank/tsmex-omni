@@ -19,6 +19,7 @@ const EMITTER = {
     displayName: 'TransMesquita', rntrc: '123', cteSeries: 1, lastCteNumber: 10, lastDceNumber: 0, lastMinutaNumber: 0,
     environment: 'HOMOLOGACAO', efreteEnvironment: 'HOMOLOGACAO', provider: 'SIMULATED', providerStatus: 'READY', certificateStatus: 'MISSING',
     efreteUser: 'operador', hasEfretePassword: true,
+    ailogEnvironment: 'HOMOLOGACAO', hasAilogAccessKey: true,
     active: true, defaultForHub: false, distribuicaoNfeEnabled: false, mdfeCargoTotalsSource: 'TRIP_COUNTER',
     readiness: { readyForMinuta: true, readyForHomologation: false, readyForProduction: false, issues: ['Certificado A1 não enviado.'] },
 };
@@ -114,5 +115,36 @@ describe('Sistema: configurar dentro da V2', () => {
         expect(body).not.toHaveProperty('atmPassword');
         expect(body).not.toHaveProperty('efretePassword');
         expect(calls.some((c) => c.url.endsWith('/certificate'))).toBe(false);
+    });
+
+    it('alterna para AILOG e só envia uma chave digitada no drawer', async () => {
+        mount('/gestaos/sistema?aba=fiscal');
+        const edit = async () => {
+            await userEvent.click(await screen.findByRole('button', { name: /Editar emitente TransMesquita/ }));
+            const drawer = within(await screen.findByRole('dialog'));
+            const provider = drawer.getByRole('combobox', { name: 'Provedor do CIOT' });
+            expect(provider).toHaveValue('EFRETE');
+            await userEvent.selectOptions(provider, 'AILOG');
+            expect(drawer.getByText('Chave configurada.')).toBeInTheDocument();
+            const key = drawer.getByLabelText('Chave de acesso AILOG');
+            expect(key).toHaveValue('');
+            expect(key).toHaveAttribute('type', 'password');
+            expect(key).toHaveAttribute('autocomplete', 'new-password');
+            return { drawer, key };
+        };
+        const updates = () => calls.filter((call) => call.url === '/fiscal-emitters/em-1' && call.method === 'patch');
+        const first = await edit();
+        await userEvent.selectOptions(first.drawer.getByRole('combobox', { name: 'Ambiente do CIOT (AILOG)' }), 'PRODUCAO');
+        await userEvent.click(first.drawer.getByRole('button', { name: 'Salvar emitente' }));
+        await waitFor(() => expect(updates()).toHaveLength(1));
+        expect(updates()[0].data).toMatchObject({ ciotProvider: 'AILOG', ailogEnvironment: 'PRODUCAO' });
+        expect(updates()[0].data).not.toHaveProperty('ailogAccessKey');
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+        const second = await edit();
+        await userEvent.type(second.key, 'chave-ailog-de-teste');
+        await userEvent.click(second.drawer.getByRole('button', { name: 'Salvar emitente' }));
+        await waitFor(() => expect(updates()).toHaveLength(2));
+        expect(updates()[1].data).toMatchObject({ ciotProvider: 'AILOG', ailogAccessKey: 'chave-ailog-de-teste' });
     });
 });

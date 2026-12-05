@@ -169,6 +169,23 @@ describe('fiscalEmitters routes — seguro da carga e credenciais e-Frete', () =
         assert.equal(updateCalls.length, 0);
     });
 
+    it('grava a escolha do CIOT e cifra a chave AILOG, com indicação booleana na resposta', async () => {
+        const key = 'segredo-ailog-ficticio';
+        const result = await patch({ ciotProvider: 'AILOG', ailogEnvironment: 'PRODUCAO', ailogAccessKey: ` ${key} ` });
+        assert.equal(result.status, 200);
+        assert.equal(result.body.data.ciotProvider, 'AILOG');
+        assert.equal(result.body.data.ailogEnvironment, 'PRODUCAO');
+        assert.equal(result.body.data.hasAilogAccessKey, true);
+        const changes = updateCalls[0].data;
+        assert.equal(openSecret(String(changes.ailogAccessKeyEncrypted)), key);
+        assert.ok(!JSON.stringify(changes).includes(key));
+        assert.equal('ailogAccessKeyEncrypted' in result.body.data, false);
+        assert.ok(!JSON.stringify(result.body).includes(key));
+        const blank = await patch({ ailogAccessKey: '   ' });
+        assert.equal(blank.body.data.hasAilogAccessKey, true);
+        assert.deepEqual(updateCalls[1].data, {});
+    });
+
     it('diagnostica a autenticação e-Frete com as credenciais do emitente', async (t) => {
         const previousIntegrator = process.env.EFRETE_PRODUCAO_INTEGRADOR;
         const integrador = 'hash-integrador-de-teste';

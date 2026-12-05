@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { manifestsApi } from '../../../../../lib/api';
 import type { CiotEmissionJob } from '../../../../../types/index';
 import { useAuthStore } from '../../../../../store/authStore';
-import { CIOT_DISPENSA_REASONS, CIOT_FINAL_PHASES, CIOT_POLL_ATTEMPTS, CIOT_POLL_INTERVAL_MS, ciotDispensaError, ciotFixGroup, ciotFixNote, type CiotDispensaReason } from '../../../../os/lib/ciot';
+import { CIOT_DISPENSA_REASONS, CIOT_FINAL_PHASES, CIOT_POLL_ATTEMPTS, CIOT_POLL_INTERVAL_MS, ciotDispensaError, ciotFixGroup, ciotFixNote, ciotProviderLabel, type CiotDispensaReason } from '../../../../os/lib/ciot';
 import { useResource } from '../../../lib/resource';
 import { cancelCiotResult, readableFiscalMessage, type CancelCiotResult } from '../../../lib/viagemFiscal';
 import { CIOT_PHASE_LABEL, stepOfGroup } from '../../../lib/viagemWork';
@@ -105,7 +105,7 @@ export const CiotBlock: React.FC<StepProps & { cteDone: boolean }> = ({ trip, re
         return (
             <div className="flex flex-col gap-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="font-semibold">CIOT autorizado{authorized.number ? ` · nº ${authorized.number}` : ''}</p>
+                    <p className="font-semibold">CIOT autorizado{authorized.number ? ` · nº ${authorized.number}` : ''}{current ? ` · ${ciotProviderLabel(current.provider)}` : ''}</p>
                     <div className="flex flex-wrap items-center gap-2">
                         <PdfButton manifestId={trip.id} documentId={authorized.id} />
                         {isAdmin ? (
@@ -148,7 +148,7 @@ export const CiotBlock: React.FC<StepProps & { cteDone: boolean }> = ({ trip, re
         );
     }
 
-    const lastError = current?.lastError ? readableFiscalMessage(current.lastError, 'A e-Frete não concluiu a emissão do CIOT. Confira os dados e tente de novo.') : null;
+    const lastError = current?.lastError ? readableFiscalMessage(current.lastError, `${ciotProviderLabel(current.provider)} deixou a emissão do CIOT pendente. Confira os dados e tente de novo.`) : null;
     const fix = failed && current?.lastError ? ciotFixGroup(current.lastError, readiness) : null;
     const fixNote = failed && current?.lastError ? ciotFixNote(current.lastError) : null;
     return (
@@ -162,7 +162,7 @@ export const CiotBlock: React.FC<StepProps & { cteDone: boolean }> = ({ trip, re
             {current ? (
                 <div className="gx-inset px-4 py-3" role="status">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="font-semibold">{running ? 'CIOT em processamento' : failed ? 'CIOT não concluído' : 'CIOT processado'}</p>
+                        <p className="font-semibold">{running ? 'CIOT em processamento' : failed ? 'CIOT não concluído' : 'CIOT processado'} · {ciotProviderLabel(current.provider)}</p>
                         <Pill tone={failed ? 'red' : running ? 'yellow' : 'neutral'}>{CIOT_PHASE_LABEL[current.phase] ?? 'Em andamento'}</Pill>
                     </div>
                     {running ? <p className="gx-soft mt-1 text-[13px]">Acompanhando a fila. Não emita novamente.</p> : null}
@@ -198,6 +198,7 @@ export const CiotBlock: React.FC<StepProps & { cteDone: boolean }> = ({ trip, re
             {formOpen ? (
                 <CiotForm
                     trip={trip}
+                    provider={current && current.phase !== 'DONE' ? current.provider : trip.fiscalEmitter?.ciotProvider}
                     readiness={readiness}
                     goto={goto}
                     onClose={closeForm}
