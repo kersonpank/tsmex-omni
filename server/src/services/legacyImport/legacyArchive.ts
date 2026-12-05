@@ -99,10 +99,13 @@ export async function archiveLegacyRows(
     const meta = options.metaKey ? normalizeHeader(options.metaKey) : null;
     const safeRows = protectsLegacyCredentials(entity) ? rawRows.map(redactLegacyCredentials) : rawRows;
     const rows = fixedKey === undefined ? safeRows.map(normalizeKeys).filter((r) => !(meta && meta in r)) : safeRows;
-    const keyColumn = fixedKey === undefined && rows.length ? detectKeyColumn(rows, options.keyColumn) : null;
-    if (options.replaceId && keyColumn && rows.some((row) => keyColumn.split('+').some((key) => !String(row[key] ?? '').trim()))) {
-        throw new Error('O detalhe contém uma linha sem a chave de origem.');
-    }
+    // Detalhe por id: o Lonngren mistura linhas sem a chave (ex.: a "previsão de entrega" na evolução do pedido, sem
+    // evolucaoid). Essas linhas ficam com chave pelo conteúdo, ainda dentro do id; a substituição continua correta.
+    const requestedMissing = !!options.replaceId && !!options.keyColumn && fixedKey === undefined
+        && options.keyColumn.split('+').map(normalizeHeader).some((key) => !rows.some((row) => row[key] !== undefined));
+    const keyColumn = fixedKey === undefined && rows.length ? detectKeyColumn(rows, requestedMissing ? null : options.keyColumn) : null;
+    const keyOf = (row: LegacyRow) => keyColumn?.split('+').map((k) => String(row[k] ?? '').trim());
+    const hasKey = (row: LegacyRow) => !!keyColumn && keyOf(row)!.every(Boolean);
     const result: ArchiveResult = { entity, keyColumn, created: 0, updated: 0, unchanged: 0, removed: 0, total: rows.length };
 
     // Linhas idênticas repetidas no mesmo arquivo (comum em export paginado) contam uma vez.
@@ -111,8 +114,8 @@ export async function archiveLegacyRows(
     for (const data of rows) {
         const canonical = stableStringify(data);
         const rowHash = createHash('sha256').update(canonical).digest('hex');
-        const rowKey = keyColumn
-            ? keyColumn.split('+').map((k) => String(data[k] ?? '').trim()).join('|')
+        const rowKey = keyColumn && (!options.replaceId || hasKey(data))
+            ? keyOf(data)!.join('|')
             : `h:${rowHash.slice(0, 40)}`;
         // Detalhe em linhas baixado por id (ex.: rastreamento do pedido 7): a chave da linha só é única dentro
         // do arquivo; o id de origem na frente evita que o pedido 8 sobrescreva o 7.

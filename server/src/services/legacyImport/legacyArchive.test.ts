@@ -77,6 +77,18 @@ describe('arquivo do legado', () => {
         await prisma.legacyRecord.deleteMany({ where: { entity: 'titulos_teste', legacyKey: { in: keys } } });
     });
 
+    it('detalhe por id aceita linha sem a chave (previsão de entrega) e substitui pelo conteúdo', async () => {
+        const replaceId = { value: '300', whole: false };
+        const forecast = (data: string) => ({ datafmt: data, observacoes: '', previsao: 'S' });
+        const entity = 'previsao_teste';
+        const first = await archiveLegacyRows(entity, [forecast('13/01/2026 08:00')], { keyColumn: 'evolucaoid', keyPrefix: '300', replaceId });
+        assert.equal(first.created, 1);
+        const second = await archiveLegacyRows(entity, [{ evolucaoid: '9', descricao: 'Coleta realizada' }, forecast('14/01/2026 08:00')], { keyColumn: 'evolucaoid', keyPrefix: '300', replaceId });
+        assert.deepEqual([second.created, second.removed], [2, 1]);
+        assert.ok(await prisma.legacyRecord.findUnique({ where: { entity_legacyKey: { entity, legacyKey: '300|9' } } }));
+        await prisma.legacyRecord.deleteMany({ where: { entity } });
+    });
+
     it('busca por nome sem acento, por CNPJ com ou sem máscara, e resumo por tipo', async () => {
         assert.equal((await searchLegacyArchive({ q: 'sao joao' })).total, 1);
         assert.equal((await searchLegacyArchive({ q: '11222333000181' })).total, 1);
